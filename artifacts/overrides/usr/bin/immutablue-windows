@@ -1,0 +1,4487 @@
+#!/bin/bash
+# immutablue-windows - Windows VMs in rootless podman, with USB passthrough
+#
+# Runs one or more named Windows installs, each a dockurr/windows container
+# (QEMU/KVM inside podman) managed as a per-user quadlet. Each instance has its
+# own cores, RAM, disk, network mode, shared folders, RemoteApp launchers and
+# USB devices, attached permanently (every start) or temporarily (until detach
+# or reboot). The use case is the hardware that can only be configured or
+# flashed from a Windows tool, and the odd Windows-only application.
+#
+# Everything runs as you. sudo is used for exactly one thing: writing the udev
+# rules that hand a USB device node to you so the container can open it.
+#
+# Usage:
+#   immutablue-windows [-i NAME] <command> [args]
+#
+# Instances:
+#   create                 Wizard (fzf) to set up a new instance; or use flags
+#   list                   Every instance, its state, resources, ports, devices
+#   info                   Full configuration of one instance
+#   default [NAME]         Show or set the instance used when -i is omitted
+#   clone SRC DST          Copy a stopped instance (disk reflinked when possible)
+#   rename OLD NEW         Rename a stopped instance
+#   remove                 Delete an instance and trash its disk
+#
+# Lifecycle:
+#   start | stop | restart Run the instance's user service
+#   status                 State, readiness, network isolation, attached USB
+#   logs [-f]              Container output
+#   web                    Open the browser console (install progress, VNC)
+#   connect                Full desktop over RDP (FreeRDP)
+#   autostart on|off       Start with your user session
+#   apply                  Regenerate the quadlet from settings
+#   update                 Pull the newest dockurr image
+#   doctor                 Check the host and every instance for problems
+#
+# Configuration:
+#   set KEY VALUE          cores, ram, disk, network, version, language,
+#                          keyboard, region, username, autostart, extra_args
+#   edit                   fzf menu over the same keys
+#   password               Change the stored login (before install only)
+#
+# Shared folders:
+#   share list | add [NAME] [PATH] [--ro] | remove [NAME]
+#
+# Windows apps (seamless RemoteApp windows):
+#   app list | run NAME|EXE | add NAME EXE [--args A] | remove [NAME]
+#
+# USB passthrough:
+#   usb list               Host devices, port path, id, who holds them
+#   usb attach             fzf picker, or --port 3-2 / --id 046d:c52b
+#                          [--permanent] [--note TEXT] [--force]
+#   usb detach             fzf picker, or --port / --id [--permanent]
+#   usb rules              Show the generated udev rules
+#
+# Options:
+#   -i, --instance NAME    Instance to act on (default: the default instance)
+#   -y, --yes              Do not ask for confirmation
+#   --no-fzf               Never open a picker; missing values are errors
+#   -h, --help             Show this help (also: COMMAND --help)
+#   --license              Show license information
+#
+# Examples:
+#   immutablue-windows create
+#   immutablue-windows create --name flasher --version 11l --cores 4 \
+#       --ram 6G --disk 48G --network isolated --yes
+#   immutablue-windows -i flasher connect
+#   immutablue-windows -i flasher usb attach --port 3-2
+#   immutablue-windows -i tools usb attach --id 046d:c52b --permanent
+#   immutablue-windows -i tools share add projects ~/Projects
+#   immutablue-windows -i tools app add notepad 'C:\Windows\notepad.exe'
+#   immutablue-windows -i tools set cores 6
+#   immutablue-windows list
+#
+# Settings live under .services.windows in ~/.config/immutablue/settings.yaml;
+# defaults for new instances come from .services.windows.defaults in the usual
+# immutablue-settings cascade (user, /etc, /usr).
+#
+# Exit codes:
+#   0 - Success
+#   1 - Failure
+#   2 - Usage error
+
+set -uo pipefail
+
+if [[ -f /usr/libexec/immutablue/immutablue-header.sh ]]
+then
+	source /usr/libexec/immutablue/immutablue-header.sh
+fi
+
+VERSION="1.0.0"
+PROG="immutablue-windows"
+
+# Absolute path of this script, written into generated units and launchers so
+# they call back into the same copy (a checkout during development, /usr/bin on
+# an installed image).
+SELF="$(realpath -e -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+if [[ "${SELF}" == "/usr/bin/${PROG}" ]]
+then
+	SELF_CMD="${PROG}"
+else
+	SELF_CMD="${SELF}"
+fi
+
+# Every path is overridable so the test suite can run the whole CLI against a
+# scratch tree with stubbed tools. Nothing in normal operation sets these.
+WIN_CONFIG="${IMMUTABLUE_WINDOWS_CONFIG:-${HOME}/.config/immutablue/settings.yaml}"
+WIN_SETTINGS_CASCADE="${IMMUTABLUE_WINDOWS_SETTINGS_CASCADE:-${WIN_CONFIG}:/etc/immutablue/settings.yaml:/usr/immutablue/settings.yaml}"
+WIN_DATA_DIR="${IMMUTABLUE_WINDOWS_DATA_DIR:-${HOME}/.local/share/immutablue/windows}"
+WIN_CRED_DIR="${IMMUTABLUE_WINDOWS_CRED_DIR:-${HOME}/.config/immutablue/windows}"
+WIN_QUADLET_DIR="${IMMUTABLUE_WINDOWS_QUADLET_DIR:-${HOME}/.config/containers/systemd}"
+WIN_APPS_DIR="${IMMUTABLUE_WINDOWS_APPS_DIR:-${HOME}/.local/share/applications}"
+WIN_SHARE_ROOT="${IMMUTABLUE_WINDOWS_SHARE_ROOT:-${HOME}/Windows}"
+WIN_RUNTIME_DIR="${IMMUTABLUE_WINDOWS_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/immutablue-windows}"
+WIN_UDEV_ETC="${IMMUTABLUE_WINDOWS_UDEV_ETC:-/etc/udev/rules.d}"
+WIN_UDEV_RUN="${IMMUTABLUE_WINDOWS_UDEV_RUN:-/run/udev/rules.d}"
+WIN_SYSFS="${IMMUTABLUE_WINDOWS_SYSFS:-/sys/bus/usb/devices}"
+WIN_DEV_USB="${IMMUTABLUE_WINDOWS_DEV_USB:-/dev/bus/usb}"
+WIN_PROC_MOUNTS="${IMMUTABLUE_WINDOWS_PROC_MOUNTS:-/proc/mounts}"
+WIN_MEMINFO="${IMMUTABLUE_WINDOWS_MEMINFO:-/proc/meminfo}"
+WIN_LIB_DIR="${IMMUTABLUE_WINDOWS_LIB_DIR:-/usr/libexec/immutablue/windows}"
+WIN_SUDO="${IMMUTABLUE_WINDOWS_SUDO:-sudo}"
+WIN_ARCH="${IMMUTABLUE_WINDOWS_ARCH:-$(uname -m)}"
+
+# Fixed facts about the dockur image, kept in one place.
+WIN_UNIT_PREFIX="immutablue-windows-"
+WIN_GUEST_MONITOR="/run/imb/monitor.sock"
+WIN_USB_BUS="xhci.0"
+WIN_BASE_WEB_PORT=8006
+WIN_BASE_RDP_PORT=3389
+WIN_RULE_PRIORITY="70"
+
+# Global option state.
+OPT_INSTANCE=""
+OPT_YES="false"
+OPT_NO_FZF="false"
+
+
+# ---------------------------------------------------------------------------
+# Output and small helpers
+# ---------------------------------------------------------------------------
+
+if [[ -t 2 ]]
+then
+	C_RED=$'\033[0;31m'
+	C_YELLOW=$'\033[0;33m'
+	C_GREEN=$'\033[0;32m'
+	C_BLUE=$'\033[0;34m'
+	C_BOLD=$'\033[1m'
+	C_RESET=$'\033[0m'
+else
+	C_RED=""
+	C_YELLOW=""
+	C_GREEN=""
+	C_BLUE=""
+	C_BOLD=""
+	C_RESET=""
+fi
+
+# win_info:
+# @msg: message
+#
+# Print an informational line to stderr, so stdout stays clean for data.
+win_info () {
+	printf '%s==>%s %s\n' "${C_BLUE}" "${C_RESET}" "$*" >&2
+}
+
+# win_ok:
+# @msg: message
+win_ok () {
+	printf '%s ok%s %s\n' "${C_GREEN}" "${C_RESET}" "$*" >&2
+}
+
+# win_warn:
+# @msg: message
+win_warn () {
+	printf '%s%s: warning:%s %s\n' "${C_YELLOW}" "${PROG}" "${C_RESET}" "$*" >&2
+}
+
+# win_err:
+# @msg: message
+win_err () {
+	printf '%s%s: error:%s %s\n' "${C_RED}" "${PROG}" "${C_RESET}" "$*" >&2
+}
+
+# win_die:
+# @msg: message
+#
+# Print an error and exit 1.
+win_die () {
+	win_err "$*"
+	exit 1
+}
+
+# win_usage_die:
+# @msg: message
+#
+# Print a usage error and exit 2.
+win_usage_die () {
+	win_err "$*"
+	printf 'Try: %s --help\n' "${PROG}" >&2
+	exit 2
+}
+
+# win_need:
+# @cmd: command that must be on PATH
+# @why: what it is needed for
+win_need () {
+	if [[ $# -ne 2 ]]
+	then
+		echo '`win_need()` requires 2 positional arguments'
+		echo 'win_need <cmd> <why>'
+		exit 1
+	fi
+
+	local cmd="${1}"
+	local why="${2}"
+
+	if ! command -v "${cmd}" > /dev/null 2>&1
+	then
+		win_die "'${cmd}' is required ${why} but is not installed"
+	fi
+}
+
+# win_interactive:
+#
+# True when we can ask the user things: a terminal on stdin and stderr, and the
+# caller did not pass --no-fzf.
+win_interactive () {
+	[[ "${OPT_NO_FZF}" != "true" && -t 0 && -t 2 ]]
+}
+
+# win_have_fzf:
+win_have_fzf () {
+	win_interactive && command -v fzf > /dev/null 2>&1
+}
+
+# win_confirm:
+# @question: yes/no question
+#
+# Returns 0 on yes. --yes answers yes; no terminal answers no.
+win_confirm () {
+	local question="${1}"
+	local reply=""
+
+	if [[ "${OPT_YES}" == "true" ]]
+	then
+		return 0
+	fi
+	if ! win_interactive
+	then
+		win_err "${question} (refusing without a terminal; pass --yes)"
+		return 1
+	fi
+	read -r -p "${question} [y/N] " reply < /dev/tty
+	[[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+# win_lock:
+#
+# Serialize every command that changes settings, units or rules. Two edits at
+# once would otherwise race on the settings file and the port allocator.
+win_lock () {
+	local fd
+
+	mkdir -p "${WIN_DATA_DIR}" || win_die "cannot create ${WIN_DATA_DIR}"
+	exec {fd}> "${WIN_DATA_DIR}/.lock" || win_die "cannot open lock file"
+	if ! flock -w 30 "${fd}"
+	then
+		win_die "another ${PROG} command is still running (lock: ${WIN_DATA_DIR}/.lock)"
+	fi
+}
+
+# win_atomic_write:
+# @dest: destination file
+# @mode: octal mode
+#
+# Write stdin to @dest through a temporary file in the same directory, so a
+# crash never leaves a half-written unit or credential file behind.
+win_atomic_write () {
+	if [[ $# -ne 2 ]]
+	then
+		echo '`win_atomic_write()` requires 2 positional arguments'
+		echo 'win_atomic_write <dest> <mode>'
+		exit 1
+	fi
+
+	local dest="${1}"
+	local mode="${2}"
+	local dir
+	local tmp
+
+	dir="$(dirname -- "${dest}")"
+	mkdir -p "${dir}" || return 1
+	tmp="$(mktemp "${dir}/.${PROG}.XXXXXX")" || return 1
+	if ! cat > "${tmp}" || ! chmod "${mode}" "${tmp}" || ! mv -fT -- "${tmp}" "${dest}"
+	then
+		rm -f -- "${tmp}"
+		return 1
+	fi
+}
+
+
+# ---------------------------------------------------------------------------
+# Validation. Everything that reaches a unit file, a udev rule, QEMU or sudo
+# passes through one of these first.
+# ---------------------------------------------------------------------------
+
+valid_instance_name () { [[ "${1}" =~ ^[a-z][a-z0-9-]{0,30}$ ]]; }
+valid_cores () { [[ "${1}" =~ ^[0-9]{1,3}$ ]] && (( 10#${1} >= 1 )); }
+valid_size () { [[ "${1}" =~ ^[0-9]{1,5}G$ ]] && (( 10#${1%G} >= 1 )); }
+valid_network () { [[ "${1}" =~ ^(full|isolated|none)$ ]]; }
+valid_username () { [[ "${1}" =~ ^[A-Za-z0-9_-]{1,20}$ ]]; }
+valid_password () { [[ "${1}" =~ ^[[:print:]]{1,64}$ ]]; }
+valid_locale_word () { [[ "${1}" =~ ^[A-Za-z0-9\ ._-]{1,40}$ ]]; }
+valid_disk_format () { [[ "${1}" =~ ^(raw|qcow2)$ ]]; }
+valid_usb_port () { [[ "${1}" =~ ^[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,6}$ ]]; }
+valid_usb_id () { [[ "${1}" =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]]; }
+valid_share_name () { [[ "${1}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]]; }
+valid_app_name () { [[ "${1}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; }
+valid_port_number () { [[ "${1}" =~ ^[0-9]{1,5}$ ]] && (( 10#${1} >= 1024 && 10#${1} <= 65535 )); }
+valid_image () { [[ "${1}" =~ ^[a-z0-9][a-z0-9./_:@-]{0,200}$ ]]; }
+
+# valid_unit_text:
+# @text: value bound for a quadlet line
+#
+# Quadlet values go through systemd unquoting and, for some keys, specifier and
+# variable expansion. Refuse the characters that would change their meaning
+# rather than trying to escape every layer.
+valid_unit_text () {
+	local text="${1}"
+
+	[[ -n "${text}" ]] || return 1
+	[[ "${text}" != *[$'\n\r\t"\\$`;']* ]] || return 1
+	[[ "${text}" =~ ^[[:print:]]+$ ]]
+}
+
+# valid_share_path:
+# @path: canonical host path
+#
+# Also no spaces: quadlet splits Volume= and ExecStartPre= on whitespace.
+valid_share_path () {
+	valid_unit_text "${1}" && [[ "${1}" != *[:%\ ]* && "${1}" == /* ]]
+}
+
+# valid_windows_path:
+# @path: a Windows program path such as C:\Windows\notepad.exe
+#
+# FreeRDP takes /app:program:<path>,name:<n> so a comma would split it.
+valid_windows_path () {
+	[[ "${1}" =~ ^[A-Za-z]:\\[^,\"$'\n']{1,255}$ || "${1}" =~ ^%[A-Za-z]+%\\[^,\"$'\n']{1,255}$ || "${1}" =~ ^\|\|[A-Za-z0-9_.-]{1,64}$ ]]
+}
+
+# valid_version:
+# @version: dockur VERSION id or an https:// ISO URL
+valid_version () {
+	local version="${1}"
+
+	if [[ "${version}" =~ ^https://[A-Za-z0-9._~:/?#@!\&\'()*+,=%-]{1,400}$ ]]
+	then
+		valid_unit_text "${version}" && [[ "${version}" != *%* ]]
+		return
+	fi
+	[[ "${version}" =~ ^[a-z0-9]{1,10}$ ]] || return 1
+	if [[ -f "${WIN_LIB_DIR}/versions.yaml" ]]
+	then
+		V="${version}" yq -e '.versions[] | select(.id == strenv(V) or ((.aliases // []) | contains([strenv(V)])))' \
+			"${WIN_LIB_DIR}/versions.yaml" > /dev/null 2>&1
+		return
+	fi
+	return 0
+}
+
+# valid_extra_args:
+# @args: extra QEMU arguments appended to dockur's ARGUMENTS
+valid_extra_args () {
+	[[ -z "${1}" ]] && return 0
+	valid_unit_text "${1}" && [[ "${1}" != *%* ]]
+}
+
+
+# ---------------------------------------------------------------------------
+# Settings (yq over ~/.config/immutablue/settings.yaml)
+# ---------------------------------------------------------------------------
+
+# win_cfg_init:
+#
+# Make sure the user settings file exists so yq -i has something to edit.
+win_cfg_init () {
+	if [[ ! -f "${WIN_CONFIG}" ]]
+	then
+		mkdir -p "$(dirname -- "${WIN_CONFIG}")" || win_die "cannot create $(dirname -- "${WIN_CONFIG}")"
+		: > "${WIN_CONFIG}" || win_die "cannot create ${WIN_CONFIG}"
+	fi
+}
+
+# win_cfg_edit:
+# @expr: yq expression; values must be passed through the environment
+#
+# Every write goes through here so a malformed file is reported once, clearly.
+win_cfg_edit () {
+	local expr="${1}"
+
+	win_cfg_init
+	if ! yq -i "${expr}" "${WIN_CONFIG}"
+	then
+		win_die "could not update ${WIN_CONFIG} (is it valid YAML?)"
+	fi
+}
+
+# win_cfg_get:
+# @expr: yq expression evaluated against the user settings file
+win_cfg_get () {
+	local expr="${1}"
+
+	[[ -f "${WIN_CONFIG}" ]] || return 0
+	yq -r "${expr}" "${WIN_CONFIG}" 2>/dev/null
+}
+
+# win_default_setting:
+# @key: key under .services.windows.defaults
+# @fallback: value when no settings file sets it
+#
+# Same cascade as immutablue-settings: first non-null value wins.
+win_default_setting () {
+	local key="${1}"
+	local fallback="${2}"
+	local file
+	local value
+	local -a files
+
+	IFS=':' read -r -a files <<< "${WIN_SETTINGS_CASCADE}"
+	for file in "${files[@]}"
+	do
+		[[ -f "${file}" ]] || continue
+		value="$(K="${key}" yq -r '.services.windows.defaults[strenv(K)] // ""' "${file}" 2>/dev/null)"
+		if [[ -n "${value}" && "${value}" != "null" ]]
+		then
+			printf '%s\n' "${value}"
+			return 0
+		fi
+	done
+	printf '%s\n' "${fallback}"
+}
+
+# win_instances:
+#
+# One instance name per line, in settings order.
+win_instances () {
+	win_cfg_get '(.services.windows.instances // {}) | keys | .[]'
+}
+
+# win_instance_exists:
+# @name: instance name
+win_instance_exists () {
+	[[ "$(N="${1}" win_cfg_get '(.services.windows.instances // {}) | has(strenv(N))')" == "true" ]]
+}
+
+# win_iget:
+# @name: instance name
+# @key: dotted key below the instance, e.g. ports.web
+win_iget () {
+	N="${1}" win_cfg_get ".services.windows.instances[strenv(N)].${2} // \"\""
+}
+
+# win_iset:
+# @name: instance name
+# @key: dotted key below the instance
+# @value: value (stored as a string)
+win_iset () {
+	N="${1}" VAL="${3}" win_cfg_edit ".services.windows.instances[strenv(N)].${2} = strenv(VAL)"
+}
+
+# win_iset_raw:
+# @name: instance name
+# @key: dotted key
+# @value: YAML scalar (an already validated number or boolean)
+win_iset_raw () {
+	N="${1}" VAL="${3}" win_cfg_edit ".services.windows.instances[strenv(N)].${2} = env(VAL)"
+}
+
+# win_default_instance:
+#
+# The configured default, if it still exists.
+win_default_instance () {
+	local name
+
+	name="$(win_cfg_get '.services.windows.default // ""')"
+	if [[ -n "${name}" ]] && win_instance_exists "${name}"
+	then
+		printf '%s\n' "${name}"
+	fi
+}
+
+# win_resolve_instance:
+#
+# Decide which instance a command acts on: -i, else the default, else the only
+# one, else an fzf picker. Sets RESOLVED_INSTANCE.
+win_resolve_instance () {
+	local -a names
+	local pick
+
+	if [[ -n "${OPT_INSTANCE}" ]]
+	then
+		valid_instance_name "${OPT_INSTANCE}" || win_usage_die "invalid instance name '${OPT_INSTANCE}'"
+		win_instance_exists "${OPT_INSTANCE}" || win_die "no instance named '${OPT_INSTANCE}' (see: ${PROG} list)"
+		RESOLVED_INSTANCE="${OPT_INSTANCE}"
+		return 0
+	fi
+
+	RESOLVED_INSTANCE="$(win_default_instance)"
+	[[ -n "${RESOLVED_INSTANCE}" ]] && return 0
+
+	mapfile -t names < <(win_instances)
+	case "${#names[@]}" in
+		0)
+			win_die "no Windows instances yet; create one with: ${PROG} create"
+			;;
+		1)
+			RESOLVED_INSTANCE="${names[0]}"
+			return 0
+			;;
+	esac
+
+	if win_have_fzf
+	then
+		pick="$(printf '%s\n' "${names[@]}" | win_fzf --header='Which Windows instance?' \
+			--preview="${SELF_CMD@Q} _preview instance {}")" || win_die "no instance chosen"
+		RESOLVED_INSTANCE="${pick}"
+		return 0
+	fi
+	win_usage_die "several instances exist (${names[*]}); pass -i NAME or set one with: ${PROG} default NAME"
+}
+
+
+# ---------------------------------------------------------------------------
+# Instance paths and state
+# ---------------------------------------------------------------------------
+
+win_unit_name () { printf '%s%s.service\n' "${WIN_UNIT_PREFIX}" "${1}"; }
+win_container_name () { printf '%s%s\n' "${WIN_UNIT_PREFIX}" "${1}"; }
+win_quadlet_path () { printf '%s/%s%s.container\n' "${WIN_QUADLET_DIR}" "${WIN_UNIT_PREFIX}" "${1}"; }
+win_storage_dir () { printf '%s/%s/storage\n' "${WIN_DATA_DIR}" "${1}"; }
+win_oem_dir () { printf '%s/%s/oem\n' "${WIN_DATA_DIR}" "${1}"; }
+win_cred_file () { printf '%s/%s/credentials\n' "${WIN_CRED_DIR}" "${1}"; }
+win_oem_hook_dir () { printf '%s/%s/oem.d\n' "${WIN_CRED_DIR}" "${1}"; }
+win_run_dir () { printf '%s/%s\n' "${WIN_RUNTIME_DIR}" "${1}"; }
+win_monitor_sock () { printf '%s/%s/monitor.sock\n' "${WIN_RUNTIME_DIR}" "${1}"; }
+win_temp_usb_file () { printf '%s/%s/usb-temporary\n' "${WIN_RUNTIME_DIR}" "${1}"; }
+win_secret_name () { printf '%s%s-password\n' "${WIN_UNIT_PREFIX}" "${1}"; }
+win_default_share () { printf '%s/%s\n' "${WIN_SHARE_ROOT}" "${1}"; }
+win_rule_file () { printf '%s/%s-immutablue-windows-%s.rules\n' "${2}" "${WIN_RULE_PRIORITY}" "${1}"; }
+win_desktop_file () { printf '%s/immutablue-windows-%s.desktop\n' "${WIN_APPS_DIR}" "${1}"; }
+win_app_desktop_file () { printf '%s/immutablue-windows-%s-%s.desktop\n' "${WIN_APPS_DIR}" "${1}" "${2}"; }
+
+# win_image:
+#
+# dockur publishes the ARM64 build under its own name.
+win_image () {
+	local name="${1}"
+	local image
+
+	image="$(win_iget "${name}" image)"
+	if [[ -n "${image}" ]]
+	then
+		printf '%s\n' "${image}"
+		return 0
+	fi
+	case "${WIN_ARCH}" in
+		x86_64|amd64)
+			printf 'docker.io/dockurr/windows:latest\n'
+			;;
+		aarch64|arm64)
+			printf 'docker.io/dockurr/windows-arm:latest\n'
+			;;
+		*)
+			win_die "unsupported CPU architecture '${WIN_ARCH}' (x86_64 and aarch64 only)"
+			;;
+	esac
+}
+
+# win_state:
+# @name: instance name
+#
+# running, stopped, or absent (no container yet).
+win_state () {
+	local name="${1}"
+	local status
+
+	status="$(podman container inspect --format '{{.State.Status}}' "$(win_container_name "${name}")" 2>/dev/null)"
+	case "${status}" in
+		running)
+			printf 'running\n'
+			;;
+		"")
+			printf 'absent\n'
+			;;
+		*)
+			printf 'stopped\n'
+			;;
+	esac
+}
+
+# win_is_running:
+win_is_running () {
+	[[ "$(win_state "${1}")" == "running" ]]
+}
+
+# win_is_installed:
+# @name: instance name
+#
+# dockur keeps the guest disk as data.img or data.qcow2 in /storage; once it
+# exists, version, username and password are baked into the guest.
+win_is_installed () {
+	local storage
+
+	storage="$(win_storage_dir "${1}")"
+	compgen -G "${storage}/data.*" > /dev/null 2>&1
+}
+
+# win_require_stopped:
+# @name: instance name
+# @why: what is about to happen
+win_require_stopped () {
+	if win_is_running "${1}"
+	then
+		win_die "instance '${1}' is running; stop it first (${PROG} -i ${1} stop) before ${2}"
+	fi
+}
+
+
+# ---------------------------------------------------------------------------
+# Host facts
+# ---------------------------------------------------------------------------
+
+# win_host_cores:
+win_host_cores () {
+	nproc 2>/dev/null || printf '1\n'
+}
+
+# win_host_mem_gb:
+#
+# MemTotal rounded down to whole GiB.
+win_host_mem_gb () {
+	awk '/^MemTotal:/ { printf "%d\n", $2 / 1024 / 1024 }' "${WIN_MEMINFO}" 2>/dev/null
+}
+
+# win_free_gb:
+# @path: path whose filesystem to measure (nearest existing ancestor)
+win_free_gb () {
+	local path="${1}"
+
+	while [[ ! -e "${path}" && "${path}" != "/" ]]
+	do
+		path="$(dirname -- "${path}")"
+	done
+	df -P -- "${path}" 2>/dev/null | awk 'NR == 2 { printf "%d\n", $4 / 1024 / 1024 }'
+}
+
+# win_max_ram_gb:
+#
+# Leave the host at least 2 GiB, but never offer less than 2 GiB to Windows.
+win_max_ram_gb () {
+	local total
+
+	total="$(win_host_mem_gb)"
+	[[ -n "${total}" ]] || total=4
+	if (( total - 2 < 2 ))
+	then
+		printf '2\n'
+	else
+		printf '%d\n' $(( total - 2 ))
+	fi
+}
+
+# win_port_listening:
+# @port: TCP port
+win_port_listening () {
+	local port="${1}"
+
+	if command -v ss > /dev/null 2>&1
+	then
+		ss -Hltn "sport = :${port}" 2>/dev/null | grep -q .
+		return
+	fi
+	return 1
+}
+
+# win_port_taken:
+# @port: TCP port
+# @except: instance whose own ports do not count
+#
+# A port is taken if another instance has it reserved or anything is listening
+# on it. Reserved ports count even while that instance is stopped, so ports stay
+# stable across restarts.
+win_port_taken () {
+	local port="${1}"
+	local except="${2:-}"
+	local name
+
+	while IFS= read -r name
+	do
+		[[ "${name}" == "${except}" ]] && continue
+		if [[ "$(win_iget "${name}" ports.web)" == "${port}" || "$(win_iget "${name}" ports.rdp)" == "${port}" ]]
+		then
+			return 0
+		fi
+	done < <(win_instances)
+	win_port_listening "${port}"
+}
+
+# win_alloc_port:
+# @base: first port to try
+# @except: instance to ignore
+# @avoid: an extra port to skip (the other half of the pair being allocated)
+win_alloc_port () {
+	local port="${1}"
+	local except="${2:-}"
+	local avoid="${3:-}"
+
+	while (( port < 65535 ))
+	do
+		if [[ "${port}" != "${avoid}" ]] && ! win_port_taken "${port}" "${except}"
+		then
+			printf '%d\n' "${port}"
+			return 0
+		fi
+		port=$(( port + 1 ))
+	done
+	return 1
+}
+
+
+# ---------------------------------------------------------------------------
+# fzf
+# ---------------------------------------------------------------------------
+
+# win_fzf:
+#
+# fzf with the house style; extra flags pass through.
+win_fzf () {
+	fzf --height='~70%' --layout=reverse --border=rounded --info=inline \
+		--prompt='> ' --preview-window='right,55%,wrap,border-left' "$@"
+}
+
+# win_pick:
+# @header: question shown above the list
+# @preview_kind: _preview kind for the right-hand pane, or "" for none
+# @default: entry to start on, or ""
+# @...: entries
+#
+# One choice from a list; prints the first tab-separated field of it.
+win_pick () {
+	local header="${1}"
+	local kind="${2}"
+	local default="${3}"
+	shift 3
+	local -a args
+	local pick
+	local index=1
+	local entry
+
+	args=(--header="${header}" --delimiter=$'\t' --with-nth=1..)
+	if [[ -n "${kind}" ]]
+	then
+		args+=(--preview="${SELF_CMD@Q} _preview ${kind} {1}")
+	else
+		args+=(--preview-window=hidden)
+	fi
+	if [[ -n "${default}" ]]
+	then
+		for entry in "$@"
+		do
+			if [[ "${entry%%$'\t'*}" == "${default}" ]]
+			then
+				args+=(--bind="load:pos(${index})")
+				break
+			fi
+			index=$(( index + 1 ))
+		done
+	fi
+	pick="$(printf '%s\n' "$@" | win_fzf "${args[@]}")" || return 1
+	printf '%s\n' "${pick%%$'\t'*}"
+}
+
+# win_prompt:
+# @label: prompt text
+# @default: value used when the answer is empty
+#
+# A readline prompt (with path completion) for free-form values.
+win_prompt () {
+	local label="${1}"
+	local default="${2:-}"
+	local reply=""
+
+	if [[ -n "${default}" ]]
+	then
+		read -r -e -p "${label} [${default}]: " -i "" reply < /dev/tty || return 1
+	else
+		read -r -e -p "${label}: " reply < /dev/tty || return 1
+	fi
+	printf '%s\n' "${reply:-${default}}"
+}
+
+
+# ---------------------------------------------------------------------------
+# USB discovery (sysfs)
+# ---------------------------------------------------------------------------
+
+# win_usb_attr:
+# @port: sysfs device name, e.g. 3-2.1
+# @attr: attribute file
+win_usb_attr () {
+	local file="${WIN_SYSFS}/${1}/${2}"
+
+	if [[ -r "${file}" ]]
+	then
+		tr -d '\n' < "${file}" 2>/dev/null
+	fi
+}
+
+# win_usb_ports:
+#
+# Every USB device currently plugged in, by port path. Root hubs (usbN) and
+# interfaces (3-2:1.0) are not devices you can pass through.
+win_usb_ports () {
+	local entry
+	local base
+
+	for entry in "${WIN_SYSFS}"/*
+	do
+		base="${entry##*/}"
+		valid_usb_port "${base}" || continue
+		[[ -r "${entry}/idVendor" ]] || continue
+		printf '%s\n' "${base}"
+	done | sort -V
+}
+
+# win_usb_id_of:
+# @port: port path
+win_usb_id_of () {
+	printf '%s:%s\n' "$(win_usb_attr "${1}" idVendor)" "$(win_usb_attr "${1}" idProduct)"
+}
+
+# win_usb_label:
+# @port: port path
+#
+# Manufacturer and product strings, falling back to the id.
+win_usb_label () {
+	local label
+
+	label="$(win_usb_attr "${1}" manufacturer) $(win_usb_attr "${1}" product)"
+	# Vendors pad their strings; squeeze runs of spaces and trim the ends.
+	label="$(tr -s ' ' <<< "${label}")"
+	label="${label## }"
+	label="${label%% }"
+	[[ -n "${label// /}" ]] || label="(unnamed $(win_usb_id_of "${1}"))"
+	printf '%s\n' "${label}"
+}
+
+# win_usb_port_for_id:
+# @id: vendor:product
+#
+# Ports currently holding a device with that id.
+win_usb_port_for_id () {
+	local port
+
+	while IFS= read -r port
+	do
+		if [[ "$(win_usb_id_of "${port}")" == "${1}" ]]
+		then
+			printf '%s\n' "${port}"
+		fi
+	done < <(win_usb_ports)
+}
+
+# win_usb_interfaces:
+# @port: port path
+#
+# One line per interface: class subclass protocol driver
+win_usb_interfaces () {
+	local port="${1}"
+	local iface
+	local driver
+
+	for iface in "${WIN_SYSFS}/${port}/${port}":*
+	do
+		[[ -d "${iface}" ]] || continue
+		driver="-"
+		if [[ -L "${iface}/driver" ]]
+		then
+			driver="$(basename -- "$(readlink -- "${iface}/driver")")"
+		fi
+		printf '%s %s %s %s\n' \
+			"$(tr -d '\n' < "${iface}/bInterfaceClass" 2>/dev/null)" \
+			"$(tr -d '\n' < "${iface}/bInterfaceSubClass" 2>/dev/null)" \
+			"$(tr -d '\n' < "${iface}/bInterfaceProtocol" 2>/dev/null)" \
+			"${driver}"
+	done
+}
+
+# win_usb_class_name:
+# @class: two hex digits
+win_usb_class_name () {
+	case "${1}" in
+		01) printf 'audio' ;;
+		02) printf 'comms' ;;
+		03) printf 'HID' ;;
+		05) printf 'physical' ;;
+		06) printf 'imaging' ;;
+		07) printf 'printer' ;;
+		08) printf 'storage' ;;
+		09) printf 'hub' ;;
+		0a) printf 'CDC data' ;;
+		0b) printf 'smart card' ;;
+		0e) printf 'video' ;;
+		0f) printf 'health' ;;
+		10) printf 'audio/video' ;;
+		dc) printf 'diagnostic' ;;
+		e0) printf 'wireless' ;;
+		ef) printf 'misc' ;;
+		fe) printf 'app-specific (DFU/IrDA)' ;;
+		ff) printf 'vendor-specific' ;;
+		*) printf 'class %s' "${1}" ;;
+	esac
+}
+
+# win_usb_is_hub:
+win_usb_is_hub () {
+	[[ "$(win_usb_attr "${1}" bDeviceClass)" == "09" ]]
+}
+
+# win_usb_is_boot_input:
+# @port: port path
+#
+# A HID interface with the boot subclass: a keyboard or mouse that works at the
+# firmware prompt. Passing the only one through would leave you without it.
+win_usb_is_boot_input () {
+	local class sub proto driver
+
+	while read -r class sub proto driver
+	do
+		if [[ "${class}" == "03" && "${sub}" == "01" ]]
+		then
+			return 0
+		fi
+	done < <(win_usb_interfaces "${1}")
+	return 1
+}
+
+# win_usb_mounted_blocks:
+# @port: port path
+#
+# Block devices below this USB device that are mounted on the host. Handing a
+# mounted disk to Windows corrupts it.
+win_usb_mounted_blocks () {
+	local port="${1}"
+	local block
+	local dev
+
+	# The trailing slash resolves the sysfs symlink once; below it the
+	# block/sdX entries are real directories, so no -L (sysfs has link loops).
+	while IFS= read -r block
+	do
+		dev="$(basename -- "${block}")"
+		if grep -qE "^/dev/${dev}[0-9]* " "${WIN_PROC_MOUNTS}" 2>/dev/null
+		then
+			printf '/dev/%s\n' "${dev}"
+		fi
+	done < <(find "${WIN_SYSFS}/${port}/" -maxdepth 10 -type d -regex '.*/block/sd[a-z]+' 2>/dev/null | sort -u)
+}
+
+# win_usb_holders:
+# @port: port path of a present device
+#
+# Which instances claim this device: "instance:permanent" or
+# "instance:temporary", one per line. Matches both port and id entries.
+win_usb_holders () {
+	local port="${1}"
+	local id
+	local name
+	local match value
+
+	id="$(win_usb_id_of "${port}")"
+	while IFS= read -r name
+	do
+		while IFS=$'\t' read -r match value
+		do
+			if [[ ( "${match}" == "port" && "${value}" == "${port}" ) || ( "${match}" == "id" && "${value}" == "${id}" ) ]]
+			then
+				printf '%s:permanent\n' "${name}"
+			fi
+		done < <(win_usb_permanent "${name}")
+		while IFS=$'\t' read -r match value
+		do
+			if [[ ( "${match}" == "port" && "${value}" == "${port}" ) || ( "${match}" == "id" && "${value}" == "${id}" ) ]]
+			then
+				printf '%s:temporary\n' "${name}"
+			fi
+		done < <(win_usb_temporary "${name}")
+	done < <(win_instances)
+}
+
+# win_usb_permanent:
+# @name: instance
+#
+# Permanent entries as "match<TAB>value".
+win_usb_permanent () {
+	N="${1}" win_cfg_get '(.services.windows.instances[strenv(N)].usb // [])[] | [.match, .value] | @tsv'
+}
+
+# win_usb_temporary:
+# @name: instance
+#
+# Temporary attachments recorded for the running QEMU, as "match<TAB>value".
+# The file lives in $XDG_RUNTIME_DIR so it dies with the session, like them.
+win_usb_temporary () {
+	local file
+
+	file="$(win_temp_usb_file "${1}")"
+	if [[ -f "${file}" ]]
+	then
+		cat -- "${file}"
+	fi
+}
+
+# win_usb_temp_remove:
+# @name: instance
+# @match: port | id
+# @value: port path or vendor:product
+win_usb_temp_remove () {
+	local file
+
+	file="$(win_temp_usb_file "${1}")"
+	[[ -f "${file}" ]] || return 0
+	grep -vxF -- "${2}"$'\t'"${3}" "${file}" > "${file}.new"
+	mv -f -- "${file}.new" "${file}"
+}
+
+# win_usb_entry_valid:
+# @match: port | id
+# @value: port path or vendor:product
+#
+# Entries come back from files a user could edit; re-check before use.
+win_usb_entry_valid () {
+	case "${1}" in
+		port) valid_usb_port "${2}" ;;
+		id) valid_usb_id "${2}" ;;
+		*) return 1 ;;
+	esac
+}
+
+# win_usb_summary:
+# @name: instance
+#
+# Compact "+3-2,~046d:c52b" (+ permanent, ~ temporary) for list.
+win_usb_summary () {
+	local match value
+	local -a parts=()
+
+	while IFS=$'\t' read -r match value
+	do
+		[[ -n "${match}" ]] && parts+=("+${value}")
+	done < <(win_usb_permanent "${1}")
+	while IFS=$'\t' read -r match value
+	do
+		[[ -n "${match}" ]] && parts+=("~${value}")
+	done < <(win_usb_temporary "${1}")
+	local IFS=','
+	printf '%s\n' "${parts[*]}"
+}
+
+
+# ---------------------------------------------------------------------------
+# USB: udev rules and the QEMU monitor
+# ---------------------------------------------------------------------------
+
+# win_usb_rule_line:
+# @match: port | id
+# @value: port path or vendor:product
+# @user: account that should own the device node
+#
+# The rule hands the usbfs node (/dev/bus/usb/BBB/DDD) to you. A port rule
+# matches whatever enumerates on that physical port, which is what keeps a
+# device reachable when a firmware updater reboots it into DFU mode with a new
+# product id.
+win_usb_rule_line () {
+	local match="${1}"
+	local value="${2}"
+	local user="${3}"
+
+	case "${match}" in
+		port)
+			printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="%s", OWNER="%s", MODE="0660"\n' "${value}" "${user}"
+			;;
+		id)
+			printf 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="%s", ATTR{idProduct}=="%s", OWNER="%s", MODE="0660"\n' \
+				"${value%%:*}" "${value##*:}" "${user}"
+			;;
+	esac
+}
+
+# win_usb_render_rules:
+# @name: instance
+# @scope: permanent | temporary
+win_usb_render_rules () {
+	local name="${1}"
+	local scope="${2}"
+	local user
+	local match value
+
+	user="$(id -un)"
+	[[ "${user}" =~ ^[a-z_][a-z0-9_.-]*$ ]] || win_die "cannot use account name '${user}' in a udev rule"
+
+	printf '# Generated by %s for instance "%s" (%s). Do not edit;\n' "${PROG}" "${name}" "${scope}"
+	printf '# use: %s -i %s usb attach|detach\n' "${PROG}" "${name}"
+	while IFS=$'\t' read -r match value
+	do
+		win_usb_entry_valid "${match}" "${value}" || continue
+		printf '# imb %s %s\n' "${match}" "${value}"
+		win_usb_rule_line "${match}" "${value}" "${user}"
+	done < <(if [[ "${scope}" == "permanent" ]]; then win_usb_permanent "${name}"; else win_usb_temporary "${name}"; fi)
+}
+
+# win_sudo:
+#
+# Run a command as root: directly when we already are, else through sudo.
+win_sudo () {
+	if (( EUID == 0 ))
+	then
+		"$@"
+	else
+		# shellcheck disable=SC2086
+		${WIN_SUDO} "$@"
+	fi
+}
+
+# win_usb_sync_rules:
+# @name: instance
+# @scope: permanent (/etc) | temporary (/run, gone at reboot)
+#
+# Rewrite the instance's rule file from its entries, then make udev apply it to
+# devices that are already plugged in. Only touches root when the file changes.
+win_usb_sync_rules () {
+	local name="${1}"
+	local scope="${2}"
+	local dir
+	local dest
+	local tmp
+	local entries
+
+	if [[ "${scope}" == "permanent" ]]
+	then
+		dir="${WIN_UDEV_ETC}"
+		entries="$(win_usb_permanent "${name}")"
+	else
+		dir="${WIN_UDEV_RUN}"
+		entries="$(win_usb_temporary "${name}")"
+	fi
+	dest="$(win_rule_file "${name}" "${dir}")"
+
+	# What the file granted before this change, so ownership of devices that
+	# drop out of it can be handed back to root afterwards.
+	local before=""
+	if [[ -f "${dest}" ]]
+	then
+		before="$(sed -n 's/^# imb \([a-z]*\) \(.*\)$/\1\t\2/p' "${dest}")"
+	fi
+
+	if [[ -z "${entries}" ]]
+	then
+		if [[ -e "${dest}" ]]
+		then
+			win_info "removing udev rule ${dest} (sudo)"
+			win_sudo rm -f -- "${dest}" || return 1
+			win_udev_reload
+			win_usb_release_nodes "${before}" ""
+		fi
+		return 0
+	fi
+
+	tmp="$(mktemp)" || return 1
+	win_usb_render_rules "${name}" "${scope}" > "${tmp}"
+	if [[ -f "${dest}" ]] && cmp -s -- "${tmp}" "${dest}"
+	then
+		rm -f -- "${tmp}"
+		return 0
+	fi
+	win_info "writing udev rule ${dest} (sudo)"
+	if ! win_sudo install -D -m 0644 -- "${tmp}" "${dest}"
+	then
+		rm -f -- "${tmp}"
+		win_err "could not write ${dest}"
+		return 1
+	fi
+	rm -f -- "${tmp}"
+	win_udev_reload
+	win_usb_release_nodes "${before}" "${entries}"
+}
+
+# win_usb_nodes:
+# @match: port | id
+# @value: port path or vendor:product
+#
+# The usbfs nodes (/dev/bus/usb/BBB/DDD) of matching devices plugged in now.
+win_usb_nodes () {
+	local match="${1}"
+	local value="${2}"
+	local port
+	local bus
+	local dev
+
+	while IFS= read -r port
+	do
+		[[ -n "${port}" ]] || continue
+		bus="$(win_usb_attr "${port}" busnum)"
+		dev="$(win_usb_attr "${port}" devnum)"
+		[[ "${bus}" =~ ^[0-9]+$ && "${dev}" =~ ^[0-9]+$ ]] || continue
+		printf '%s/%03d/%03d\n' "${WIN_DEV_USB}" "$(( 10#${bus} ))" "$(( 10#${dev} ))"
+	done < <(if [[ "${match}" == "port" ]]; then [[ -d "${WIN_SYSFS}/${value}" ]] && printf '%s\n' "${value}"; else win_usb_port_for_id "${value}"; fi)
+}
+
+# win_usb_release_nodes:
+# @before: entries the rule file granted ("match<TAB>value" lines)
+# @after: entries it grants now
+#
+# udev applies OWNER when a rule matches but never undoes it when the rule
+# goes away, so a detached device would stay yours until it is replugged. Give
+# every node that lost its grant back to root, unless another instance's rule
+# still grants it.
+win_usb_release_nodes () {
+	local before="${1}"
+	local after="${2}"
+	local match value
+	local node
+	local file
+	local still=""
+
+	# Nodes some rule still grants, from any instance and either scope. A
+	# device can be granted twice (by port and by id), so compare nodes, not
+	# entries.
+	while IFS=$'\t' read -r match value
+	do
+		win_usb_entry_valid "${match}" "${value}" && still+="$(win_usb_nodes "${match}" "${value}")"$'\n'
+	done < <(
+		printf '%s\n' "${after}"
+		for file in "${WIN_UDEV_ETC}"/*-immutablue-windows-*.rules "${WIN_UDEV_RUN}"/*-immutablue-windows-*.rules
+		do
+			[[ -f "${file}" ]] && sed -n 's/^# imb \([a-z]*\) \(.*\)$/\1\t\2/p' "${file}"
+		done
+	)
+
+	while IFS=$'\t' read -r match value
+	do
+		win_usb_entry_valid "${match}" "${value}" || continue
+		while IFS= read -r node
+		do
+			[[ -c "${node}" ]] || continue
+			grep -qxF -- "${node}" <<< "${still}" && continue
+			win_sudo chown root:root -- "${node}" && win_sudo chmod 0664 -- "${node}"
+		done < <(win_usb_nodes "${match}" "${value}")
+	done <<< "${before}"
+}
+
+# win_udev_reload:
+#
+# Load the rules and replay "change" for USB devices so ownership applies now.
+win_udev_reload () {
+	win_sudo udevadm control --reload || win_warn "udevadm control --reload failed"
+	win_sudo udevadm trigger --action=change --subsystem-match=usb || win_warn "udevadm trigger failed"
+	win_sudo udevadm settle --timeout=5 > /dev/null 2>&1 || true
+}
+
+# win_usb_qemu_id:
+# @match: port | id
+# @value: port path or vendor:product
+#
+# QEMU device ids must start with a letter and use [A-Za-z0-9_.-].
+win_usb_qemu_id () {
+	local value="${2//[:.]/_}"
+
+	case "${1}" in
+		port) printf 'imb-p%s\n' "${value}" ;;
+		id) printf 'imb-i%s\n' "${value}" ;;
+	esac
+}
+
+# win_usb_qemu_props:
+# @match: port | id
+# @value: port path or vendor:product
+#
+# usb-host properties. hostbus+hostport names the physical port, so whatever
+# enumerates there (including the same device in bootloader mode) is passed in.
+win_usb_qemu_props () {
+	local match="${1}"
+	local value="${2}"
+
+	case "${match}" in
+		port)
+			printf 'hostbus=%d,hostport=%s\n' "$(( 10#${value%%-*} ))" "${value#*-}"
+			;;
+		id)
+			printf 'vendorid=0x%s,productid=0x%s\n' "${value%%:*}" "${value##*:}"
+			;;
+	esac
+}
+
+# win_monitor:
+# @name: instance
+# @command: HMP command
+#
+# Send one command to the instance's QEMU monitor socket and print the reply.
+# HMP reports failures as text, so anything starting "Error" is a failure.
+win_monitor () {
+	local name="${1}"
+	local command="${2}"
+	local sock
+	local reply
+
+	sock="$(win_monitor_sock "${name}")"
+	[[ -S "${sock}" ]] || { win_err "QEMU monitor for '${name}' is not available (${sock}); is it running?"; return 1; }
+	win_need socat "to talk to the QEMU monitor"
+	reply="$(printf '%s\n' "${command}" | socat -t 2 - "UNIX-CONNECT:${sock}" 2>&1)" || {
+		win_err "monitor command failed: ${reply}"
+		return 1
+	}
+	reply="$(tr -d '\r' <<< "${reply}")"
+	# Look for errors before trimming: QEMU may print them on the prompt line.
+	if grep -qiE '(^|\) )Error:|[a-z]+: .*(not found|failed|in use|denied)' <<< "${reply}"
+	then
+		win_err "QEMU: $(grep -iE 'error|not found|failed|in use|denied' <<< "${reply}" | sed 's/^(qemu) //' | head -n3)"
+		return 1
+	fi
+	# Drop the banner and the echoed prompt; keep what QEMU said.
+	reply="$(grep -v -e '^QEMU .* monitor' -e '^(qemu)' <<< "${reply}")"
+	[[ -n "${reply}" ]] && printf '%s\n' "${reply}"
+	return 0
+}
+
+# win_usb_hotplug:
+# @name: instance
+# @match: port | id
+# @value: port path or vendor:product
+win_usb_hotplug () {
+	local name="${1}"
+	local match="${2}"
+	local value="${3}"
+
+	win_monitor "${name}" "device_add usb-host,bus=${WIN_USB_BUS},id=$(win_usb_qemu_id "${match}" "${value}"),$(win_usb_qemu_props "${match}" "${value}")"
+}
+
+# win_usb_unplug:
+# @name: instance
+# @match: port | id
+# @value: port path or vendor:product
+win_usb_unplug () {
+	win_monitor "${1}" "device_del $(win_usb_qemu_id "${2}" "${3}")"
+}
+
+# win_usb_qemu_attached:
+# @name: instance
+#
+# Ids of usb-host devices QEMU currently has, from "info usb"-independent
+# "info qtree" so it works for devices that are not plugged in yet.
+win_usb_qemu_attached () {
+	win_monitor "${1}" "info qtree" 2>/dev/null | sed -n 's/.*dev: usb-host, id "\(imb-[^"]*\)".*/\1/p'
+}
+
+
+# ---------------------------------------------------------------------------
+# Quadlet generation
+# ---------------------------------------------------------------------------
+
+# win_unit_quote:
+# @text: already validated value
+#
+# Double-quote for systemd and double every % so specifiers are not expanded.
+win_unit_quote () {
+	printf '"%s"' "${1//%/%%}"
+}
+
+# win_qemu_arguments:
+# @name: instance
+#
+# dockur appends ARGUMENTS to QEMU's command line verbatim (split on spaces):
+# guest clock on host local time, every permanent USB device, then extra_args.
+win_qemu_arguments () {
+	local name="${1}"
+	local match value
+	local extra
+	local -a args
+
+	args=(-rtc "base=localtime,clock=host,driftfix=slew")
+	while IFS=$'\t' read -r match value
+	do
+		win_usb_entry_valid "${match}" "${value}" || continue
+		args+=(-device "usb-host,bus=${WIN_USB_BUS},id=$(win_usb_qemu_id "${match}" "${value}"),$(win_usb_qemu_props "${match}" "${value}")")
+	done < <(win_usb_permanent "${name}")
+	extra="$(win_iget "${name}" extra_args)"
+	if [[ -n "${extra}" ]] && valid_extra_args "${extra}"
+	then
+		args+=("${extra}")
+	fi
+	printf '%s\n' "${args[*]}"
+}
+
+# win_shares:
+# @name: instance
+#
+# Extra shares as "name<TAB>path<TAB>readonly".
+win_shares () {
+	N="${1}" win_cfg_get '(.services.windows.instances[strenv(N)].shares // [])[] | [.name, .path, (.readonly // false)] | @tsv'
+}
+
+# win_apps:
+# @name: instance
+#
+# RemoteApp entries as "name<TAB>exe<TAB>args".
+win_apps () {
+	N="${1}" win_cfg_get '(.services.windows.instances[strenv(N)].apps // [])[] | [.name, .exe, (.args // "")] | @tsv'
+}
+
+# win_render_quadlet:
+# @name: instance
+#
+# The whole .container unit for an instance, from settings alone, so running it
+# twice gives the same file and `doctor` can detect hand edits.
+win_render_quadlet () {
+	local name="${1}"
+	local image cores ram disk fmt network username language keyboard region autostart web rdp
+	local storage oem rundir default_share
+	local share_name share_path share_ro mount_opts
+
+	image="$(win_image "${name}")"
+	cores="$(win_iget "${name}" cores)"
+	ram="$(win_iget "${name}" ram)"
+	disk="$(win_iget "${name}" disk)"
+	fmt="$(win_iget "${name}" disk_format)"
+	network="$(win_iget "${name}" network)"
+	username="$(win_iget "${name}" username)"
+	language="$(win_iget "${name}" language)"
+	keyboard="$(win_iget "${name}" keyboard)"
+	region="$(win_iget "${name}" region)"
+	autostart="$(win_iget "${name}" autostart)"
+	web="$(win_iget "${name}" ports.web)"
+	rdp="$(win_iget "${name}" ports.rdp)"
+	storage="$(win_storage_dir "${name}")"
+	oem="$(win_oem_dir "${name}")"
+	rundir="$(win_run_dir "${name}")"
+	default_share="$(win_default_share "${name}")"
+
+	# Refuse to emit a unit from values that did not come through the CLI's
+	# validation (for example a hand-edited settings file).
+	valid_cores "${cores}" || win_die "instance '${name}': invalid cores '${cores}'"
+	valid_size "${ram}" || win_die "instance '${name}': invalid ram '${ram}'"
+	valid_size "${disk}" || win_die "instance '${name}': invalid disk '${disk}'"
+	valid_disk_format "${fmt:-raw}" || win_die "instance '${name}': invalid disk_format '${fmt}'"
+	valid_network "${network}" || win_die "instance '${name}': invalid network '${network}'"
+	valid_username "${username}" || win_die "instance '${name}': invalid username '${username}'"
+	valid_port_number "${web}" || win_die "instance '${name}': invalid web port '${web}'"
+	valid_port_number "${rdp}" || win_die "instance '${name}': invalid rdp port '${rdp}'"
+	valid_image "${image}" || win_die "instance '${name}': invalid image '${image}'"
+	valid_version "$(win_iget "${name}" version)" || win_die "instance '${name}': invalid version"
+	local word
+	for word in "${language}" "${keyboard}" "${region}"
+	do
+		[[ -z "${word}" ]] || valid_locale_word "${word}" || win_die "instance '${name}': invalid language/keyboard/region '${word}'"
+	done
+	local path
+	for path in "${storage}" "${oem}" "${rundir}" "${default_share}"
+	do
+		valid_share_path "${path}" || win_die "instance '${name}': unusable path '${path}' (no spaces, quotes, colons, % or \$ please)"
+	done
+
+	cat <<EOF
+# Generated by ${PROG} for instance "${name}". Do not edit: change settings
+# with \`${PROG} -i ${name} set|share|usb ...\` and run \`${PROG} -i ${name} apply\`.
+
+[Unit]
+Description=Immutablue Windows VM (${name})
+Documentation=https://immutablue.io/user-guide/windows/
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=$(win_container_name "${name}")
+Image=${image}
+Label=io.immutablue.windows.instance=${name}
+Label=io.immutablue.windows.network=${network}
+AddDevice=/dev/kvm
+AddDevice=/dev/net/tun
+AddCapability=NET_ADMIN
+# The guest is a whole QEMU with raw USB access; SELinux container labels would
+# block both the usbfs nodes and the shared folders without protecting anything
+# QEMU cannot already reach.
+SecurityLabelDisable=true
+GroupAdd=keep-groups
+PublishPort=127.0.0.1:${web}:8006
+PublishPort=127.0.0.1:${rdp}:3389/tcp
+PublishPort=127.0.0.1:${rdp}:3389/udp
+Environment=VERSION=$(win_unit_quote "$(win_iget "${name}" version)")
+Environment=CPU_CORES=${cores}
+Environment=RAM_SIZE=${ram}
+Environment=DISK_SIZE=${disk}
+Environment=DISK_FMT=${fmt:-raw}
+Environment=USERNAME=${username}
+Environment=MONITOR=${WIN_GUEST_MONITOR}
+EOF
+	[[ -n "${language}" ]] && printf 'Environment=LANGUAGE=%s\n' "$(win_unit_quote "${language}")"
+	[[ -n "${keyboard}" ]] && printf 'Environment=KEYBOARD=%s\n' "$(win_unit_quote "${keyboard}")"
+	[[ -n "${region}" ]] && printf 'Environment=REGION=%s\n' "$(win_unit_quote "${region}")"
+	if [[ "${network}" == "none" ]]
+	then
+		printf 'Environment=NETWORK=N\n'
+	fi
+	printf 'Environment=ARGUMENTS=%s\n' "$(win_unit_quote "$(win_qemu_arguments "${name}")")"
+	printf 'Secret=%s,type=env,target=PASSWORD\n' "$(win_secret_name "${name}")"
+	printf 'Volume=%s:/storage\n' "${storage}"
+	printf 'Volume=%s:/oem:ro\n' "${oem}"
+	printf 'Volume=%s:/run/imb\n' "${rundir}"
+	printf 'Volume=/dev/bus/usb:/dev/bus/usb\n'
+	printf 'Volume=%s:/shared\n' "${default_share}"
+	while IFS=$'\t' read -r share_name share_path share_ro
+	do
+		[[ -n "${share_name}" ]] || continue
+		valid_share_name "${share_name}" || win_die "instance '${name}': invalid share name '${share_name}'"
+		valid_share_path "${share_path}" || win_die "instance '${name}': invalid share path '${share_path}'"
+		mount_opts=""
+		[[ "${share_ro}" == "true" ]] && mount_opts=":ro"
+		printf 'Volume=%s:/shared/%s%s\n' "${share_path}" "${share_name}" "${mount_opts}"
+	done < <(win_shares "${name}")
+	printf 'StopTimeout=120\n'
+
+	cat <<EOF
+
+[Service]
+# The first start pulls the image; Windows itself downloads inside the
+# container, after the unit is already up.
+TimeoutStartSec=900
+TimeoutStopSec=150
+Restart=no
+ExecStartPre=/usr/bin/mkdir -p ${rundir} ${storage} ${oem} ${default_share}
+EOF
+	if [[ "${network}" == "isolated" ]]
+	then
+		# Fail closed: if the guest cannot be cut off from the network, the
+		# unit fails and the container is stopped rather than left online.
+		printf 'ExecStartPost=%s _isolate %s\n' "${SELF}" "${name}"
+	fi
+	printf 'ExecStopPost=-%s _stopped %s\n' "${SELF}" "${name}"
+
+	if [[ "${autostart}" == "true" ]]
+	then
+		printf '\n[Install]\nWantedBy=default.target\n'
+	fi
+}
+
+# win_sync_oem:
+# @name: instance
+#
+# Copy the shipped install.bat and the user's oem.d hooks into the folder dockur
+# mounts as C:\OEM. It only matters before Windows is installed.
+win_sync_oem () {
+	local name="${1}"
+	local oem
+	local hooks
+
+	oem="$(win_oem_dir "${name}")"
+	hooks="$(win_oem_hook_dir "${name}")"
+	mkdir -p "${oem}/oem.d" || return 1
+	if [[ -f "${WIN_LIB_DIR}/oem/install.bat" ]]
+	then
+		cp -f -- "${WIN_LIB_DIR}/oem/install.bat" "${oem}/install.bat" || return 1
+	fi
+	find "${oem}/oem.d" -mindepth 1 -maxdepth 1 -name '*.bat' -delete 2>/dev/null
+	if [[ -d "${hooks}" ]]
+	then
+		find "${hooks}" -mindepth 1 -maxdepth 1 -type f -name '*.bat' -exec cp -f -- {} "${oem}/oem.d/" \; || return 1
+	fi
+}
+
+# win_prepare_dirs:
+# @name: instance
+#
+# Create the instance's directories. The disk directory gets NoCOW on btrfs: a
+# copy-on-write VM disk fragments badly and is slow.
+win_prepare_dirs () {
+	local name="${1}"
+	local storage
+
+	storage="$(win_storage_dir "${name}")"
+	if [[ ! -d "${storage}" ]]
+	then
+		mkdir -p "${storage}" || return 1
+		chmod 0700 "${storage}" || return 1
+		chattr +C "${storage}" > /dev/null 2>&1 || true
+	fi
+	mkdir -p "$(win_run_dir "${name}")" "$(win_default_share "${name}")" || return 1
+	win_prepare_share "${name}"
+	win_sync_oem "${name}"
+}
+
+# win_prepare_share:
+# @name: instance
+#
+# Keep the default share yours. dockur's samba.sh treats an *empty* /shared
+# owned by root as freshly created by Docker and turns it into 2777 owned by
+# uid 1000. Under rootless podman, container root is you, so that rewrites your
+# own folder on the host to a subordinate uid and world-writable; and with
+# "inherit owner = yes" every file Windows writes then belongs to that uid
+# too. A README keeps the folder from ever being empty, and a folder this
+# already happened to is given back (podman unshare maps container root to you).
+win_prepare_share () {
+	local share
+	local me
+
+	share="$(win_default_share "${1}")"
+	me="$(id -u)"
+	if [[ "$(stat -c %u -- "${share}" 2>/dev/null)" != "${me}" ]] \
+		|| [[ -n "$(find "${share}" -mindepth 1 ! -uid "${me}" -print -quit 2>/dev/null)" ]]
+	then
+		win_info "giving ${share} back to $(id -un) (dockur had changed its owner)"
+		podman unshare chown -R 0:0 -- "${share}" > /dev/null 2>&1 \
+			|| win_warn "could not repair ownership of ${share}; run: podman unshare chown -R 0:0 ${share}"
+		chmod u=rwx,go=rx,g-s -- "${share}" 2>/dev/null || true
+	fi
+	if [[ ! -e "${share}/README.txt" ]]
+	then
+		printf '%s\r\n' \
+			"This folder is shared with the Windows instance \"${1}\" as \\\\host.lan\\Data." \
+			"Extra shares added with 'immutablue-windows share add' appear in it as sub-folders." \
+			"" \
+			"Keep this file: an empty folder would be re-owned by the container on start." \
+			> "${share}/README.txt" 2>/dev/null || true
+	fi
+}
+
+# win_systemd_reload:
+win_systemd_reload () {
+	systemctl --user daemon-reload || win_warn "systemctl --user daemon-reload failed"
+}
+
+# win_apply:
+# @name: instance
+#
+# Render and install the unit, then let systemd's quadlet generator pick it up.
+win_apply () {
+	local name="${1}"
+	local rendered
+
+	win_prepare_dirs "${name}" || win_die "could not prepare directories for '${name}'"
+	rendered="$(win_render_quadlet "${name}")" || exit 1
+	printf '%s\n' "${rendered}" | win_atomic_write "$(win_quadlet_path "${name}")" 0644 \
+		|| win_die "could not write $(win_quadlet_path "${name}")"
+	win_write_desktop_entry "${name}"
+	win_systemd_reload
+}
+
+# win_apply_and_offer_restart:
+# @name: instance
+#
+# After a settings change: apply, and restart if the instance is running and
+# the user agrees, because the container only reads its config at start.
+win_apply_and_offer_restart () {
+	local name="${1}"
+
+	win_apply "${name}"
+	if win_is_running "${name}"
+	then
+		if win_confirm "Instance '${name}' is running; restart it now to apply the change?"
+		then
+			cmd_restart_instance "${name}"
+		else
+			win_info "change takes effect on the next start (${PROG} -i ${name} restart)"
+		fi
+	fi
+}
+
+
+# ---------------------------------------------------------------------------
+# Credentials and launchers
+# ---------------------------------------------------------------------------
+
+# win_store_password:
+# @name: instance
+# @username: Windows account
+# @password: its password
+#
+# Two copies: a 0600 file for FreeRDP (read back by connect) and a podman
+# secret for the container, so the password never sits in a unit file or argv.
+win_store_password () {
+	local name="${1}"
+	local username="${2}"
+	local password="${3}"
+	local cred
+
+	cred="$(win_cred_file "${name}")"
+	mkdir -p "$(dirname -- "${cred}")" && chmod 0700 "$(dirname -- "${cred}")" || return 1
+	printf 'USERNAME=%s\nPASSWORD=%s\n' "${username}" "${password}" | (umask 077; win_atomic_write "${cred}" 0600) || return 1
+	if ! printf '%s' "${password}" | podman secret create --replace "$(win_secret_name "${name}")" - > /dev/null
+	then
+		win_err "could not store the password as podman secret $(win_secret_name "${name}")"
+		return 1
+	fi
+}
+
+# win_read_credential:
+# @name: instance
+# @key: USERNAME or PASSWORD
+win_read_credential () {
+	local file
+	local key value
+
+	file="$(win_cred_file "${1}")"
+	[[ -f "${file}" ]] || return 1
+	while IFS='=' read -r key value
+	do
+		if [[ "${key}" == "${2}" ]]
+		then
+			printf '%s' "${value}"
+			return 0
+		fi
+	done < "${file}"
+	return 1
+}
+
+# win_generate_password:
+win_generate_password () {
+	LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 20
+}
+
+# win_write_desktop_entry:
+# @name: instance
+#
+# A launcher per instance plus one per RemoteApp, regenerated on every apply so
+# renames and removals never leave stale entries behind.
+win_write_desktop_entry () {
+	local name="${1}"
+	local app exe args
+	local file
+
+	mkdir -p "${WIN_APPS_DIR}" || return 0
+	win_atomic_write "$(win_desktop_file "${name}")" 0644 <<EOF
+[Desktop Entry]
+Type=Application
+Name=Windows (${name})
+Comment=Connect to the ${name} Windows VM over RDP
+Exec=${SELF_CMD} -i ${name} connect
+Icon=computer
+Terminal=false
+Categories=System;Emulator;
+X-Immutablue-Windows-Instance=${name}
+EOF
+
+	for file in "${WIN_APPS_DIR}/immutablue-windows-${name}-"*.desktop
+	do
+		[[ -f "${file}" ]] && rm -f -- "${file}"
+	done
+	while IFS=$'\t' read -r app exe args
+	do
+		[[ -n "${app}" ]] || continue
+		valid_app_name "${app}" || continue
+		win_atomic_write "$(win_app_desktop_file "${name}" "${app}")" 0644 <<EOF
+[Desktop Entry]
+Type=Application
+Name=${app} (Windows ${name})
+Comment=${exe//\\/\\\\} as a RemoteApp window
+Exec=${SELF_CMD} -i ${name} app run ${app}
+Icon=computer
+Terminal=false
+Categories=Utility;
+X-Immutablue-Windows-Instance=${name}
+EOF
+	done < <(win_apps "${name}")
+	command -v update-desktop-database > /dev/null 2>&1 && update-desktop-database "${WIN_APPS_DIR}" > /dev/null 2>&1
+	return 0
+}
+
+
+# ---------------------------------------------------------------------------
+# Network isolation (runs as the unit's ExecStartPost)
+# ---------------------------------------------------------------------------
+
+# win_isolation_rule_present:
+# @container: container name
+win_isolation_rule_present () {
+	podman exec "${1}" iptables -S FORWARD 2>/dev/null | grep -q 'IMMUTABLUE_ISOLATE'
+}
+
+# cmd__isolate:
+# @name: instance
+#
+# dockur bridges the guest's tap (qemu) into its own bridge (docker) and NATs
+# that out of the container. Dropping every *new* connection forwarded from
+# the bridge keeps the guest off the internet and the LAN, while replies to
+# connections coming in (RDP, the web console) and traffic to the container
+# itself (Samba shares, DHCP, DNS) still work. Waits for dockur to create the
+# bridge, because the rule must exist before Windows has a chance to boot.
+cmd__isolate () {
+	local name="${1:-}"
+	local container
+	local tries=0
+
+	valid_instance_name "${name}" || exit 2
+	container="$(win_container_name "${name}")"
+	while ! podman exec "${container}" ip link show docker > /dev/null 2>&1
+	do
+		tries=$(( tries + 1 ))
+		if (( tries > 600 ))
+		then
+			win_err "isolation: dockur never created its network bridge; refusing to leave '${name}' running"
+			exit 1
+		fi
+		sleep 0.5
+	done
+	if win_isolation_rule_present "${container}"
+	then
+		exit 0
+	fi
+	# conntrack is the modern match; older iptables builds only have "state".
+	if ! podman exec "${container}" iptables -I FORWARD 1 -i docker ! -o docker \
+		-m conntrack --ctstate NEW -m comment --comment IMMUTABLUE_ISOLATE -j DROP > /dev/null 2>&1 \
+		&& ! podman exec "${container}" iptables -I FORWARD 1 -i docker ! -o docker \
+		-m state --state NEW -m comment --comment IMMUTABLUE_ISOLATE -j DROP > /dev/null 2>&1
+	then
+		win_err "isolation: could not install the firewall rule in '${container}'; stopping it"
+		exit 1
+	fi
+	# IPv6 has no NAT in dockur, but drop forwarded v6 as well in case it ever does.
+	podman exec "${container}" ip6tables -I FORWARD 1 -i docker -m comment --comment IMMUTABLUE_ISOLATE -j DROP > /dev/null 2>&1 || true
+	win_isolation_rule_present "${container}" || { win_err "isolation: rule not found after install"; exit 1; }
+	exit 0
+}
+
+# cmd__stopped:
+# @name: instance
+#
+# ExecStopPost: a stopped QEMU holds no temporary devices any more.
+cmd__stopped () {
+	local name="${1:-}"
+
+	valid_instance_name "${name}" || exit 0
+	rm -f -- "$(win_temp_usb_file "${name}")" "$(win_monitor_sock "${name}")" 2>/dev/null
+	exit 0
+}
+
+
+# ---------------------------------------------------------------------------
+# RDP
+# ---------------------------------------------------------------------------
+
+# win_freerdp:
+#
+# The first FreeRDP 3 client found (settings can force one). /args-from needs
+# version 3, and that is how the password stays out of argv.
+win_freerdp () {
+	local purpose="${1:-desktop}"
+	local forced
+	local candidate
+	local order
+
+	forced="$(win_default_setting rdp_client "")"
+	# The SDL client is the best full desktop on Wayland, but its RemoteApp
+	# (RAIL) support is experimental; the X11 client's is mature and runs
+	# under XWayland in both GNOME and gowl. So apps prefer xfreerdp.
+	if [[ "${purpose}" == "app" ]]
+	then
+		order="xfreerdp3 xfreerdp sdl-freerdp3 sdl-freerdp wlfreerdp3 wlfreerdp"
+	else
+		order="sdl-freerdp3 xfreerdp3 wlfreerdp3 sdl-freerdp xfreerdp wlfreerdp"
+	fi
+	for candidate in ${forced} ${order}
+	do
+		if command -v "${candidate}" > /dev/null 2>&1
+		then
+			if "${candidate}" --version 2>/dev/null | grep -qE 'version 3\.'
+			then
+				printf '%s\n' "${candidate}"
+				return 0
+			fi
+		fi
+	done
+	return 1
+}
+
+# win_rdp_listening:
+# @port: local RDP port
+#
+# Stage one of readiness, and cheap: a real protocol check rather than "the
+# port is open", because port forwarding accepts the TCP connection even while
+# QEMU is still booting. Send an X.224 connection request and wait for the TPKT
+# reply (0x03 0x00) that only a listening RDP server sends. Windows' listener
+# answers this during setup too, before the account exists, so it is not
+# enough on its own.
+win_rdp_listening () {
+	local port="${1}"
+
+	timeout 4 bash -c '
+		exec 3<>"/dev/tcp/127.0.0.1/${1}" || exit 1
+		printf "\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00" >&3
+		reply="$(head -c 2 <&3 | od -An -tx1 | tr -d " \n")"
+		[[ "${reply}" == "0300" ]]
+	' _ "${port}" 2>/dev/null
+}
+
+# win_rdp_prepare:
+# @name: instance
+#
+# Resolve the FreeRDP client and the credentials, and make the realm-less
+# krb5.conf. Sets RDP_CLIENT, RDP_KRB5 and RDP_BASE (the connection arguments,
+# password included, for stdin only). Returns 1 without FreeRDP 3 or a stored
+# password.
+win_rdp_prepare () {
+	local name="${1}"
+	local username
+	local password
+
+	RDP_CLIENT="$(win_freerdp "${RDP_PURPOSE:-desktop}")" || return 1
+	username="$(win_read_credential "${name}" USERNAME)" || username="$(win_iget "${name}" username)"
+	password="$(win_read_credential "${name}" PASSWORD)" || return 1
+
+	# FreeRDP tries Kerberos before NTLM; with the stock krb5.conf it goes
+	# looking for a KDC and stalls ~20s when offline. The guest is a local
+	# account, so give it a realm-less config.
+	RDP_KRB5="${WIN_CRED_DIR}/krb5.conf"
+	if [[ ! -f "${RDP_KRB5}" ]]
+	then
+		printf '[libdefaults]\n\tdns_lookup_kdc = false\n\tdns_lookup_realm = false\n' | win_atomic_write "${RDP_KRB5}" 0644
+	fi
+	RDP_BASE=(
+		"/v:127.0.0.1:$(win_iget "${name}" ports.rdp)"
+		"/u:${username}"
+		"/p:${password}"
+		"/cert:ignore"
+	)
+}
+
+# win_rdp_login_ok:
+# @name: instance
+#
+# Stage two of readiness: can we actually log in? FreeRDP /auth-only runs the
+# handshake and exits without opening a window. Three things make this harder
+# than it looks, all found against a live dockur guest:
+#
+#   - dockur turns NLA off (UserAuthentication=0), and without NLA /auth-only
+#     never checks the password at all. /sec:nla forces the real check.
+#   - Its "Authentication only, exit status N" log line is inverted (0 on a
+#     wrong password), and the exit code differs between clients (xfreerdp 0,
+#     sdl-freerdp 1 on success; both abort with 134 on a wrong password).
+#   - So: success is a run that reached the auth-only end, did not crash, and
+#     logged no NLA, logon or access failure.
+win_rdp_login_ok () {
+	local name="${1}"
+	local out
+	local rc
+
+	win_rdp_prepare "${name}" || return 1
+	out="$(printf '%s\n' "${RDP_BASE[@]}" /sec:nla /auth-only \
+		| KRB5_CONFIG="${RDP_KRB5}" timeout 45 "${RDP_CLIENT}" /args-from:stdin 2>&1)"
+	rc=$?
+	(( rc < 128 )) || return 1
+	grep -q 'Authentication only' <<< "${out}" || return 1
+	! grep -qE 'NLA status STATE_RUN_FAILED|LOGON_FAILURE|AUTHENTICATION_FAILED|ACCESS_DENIED|ACCOUNT_(LOCKED|DISABLED|EXPIRED|RESTRICTION)|PASSWORD_(EXPIRED|MUST_CHANGE)|CONNECT_TRANSPORT_FAILED|TLS_CONNECT_FAILED' <<< "${out}"
+}
+
+# win_rdp_state:
+# @name: instance
+#
+# down (nothing answers), setup (RDP answers but logon fails: Windows is still
+# installing or the password is wrong), ready. Without FreeRDP the second stage
+# cannot run, so "listening" is the best it can say.
+win_rdp_state () {
+	local name="${1}"
+
+	if ! win_rdp_listening "$(win_iget "${name}" ports.rdp)"
+	then
+		printf 'down\n'
+	elif ! win_freerdp > /dev/null
+	then
+		printf 'listening\n'
+	elif win_rdp_login_ok "${name}"
+	then
+		printf 'ready\n'
+	else
+		printf 'setup\n'
+	fi
+}
+
+# win_wait_ready:
+# @name: instance
+# @timeout: seconds
+#
+# Wait until a login would succeed: first for the listener (cheap, every 3s),
+# then for a successful /auth-only (every 15s, since each attempt is a logon).
+win_wait_ready () {
+	local name="${1}"
+	local limit="${2}"
+	local port
+	local state
+	local said=""
+	local waited=0
+
+	port="$(win_iget "${name}" ports.rdp)"
+	while (( waited <= limit ))
+	do
+		win_is_running "${name}" || { printf '\n' >&2; win_err "instance '${name}' stopped while waiting (see: ${PROG} -i ${name} logs)"; return 1; }
+		state="$(win_rdp_state "${name}")"
+		case "${state}" in
+			ready|listening)
+				[[ -n "${said}" ]] && printf '\n' >&2
+				return 0
+				;;
+			setup)
+				if [[ "${said}" != "setup" ]]
+				then
+					[[ -n "${said}" ]] && printf '\n' >&2
+					win_info "Windows answers RDP but cannot log you in yet: setup is probably still running (watch: ${PROG} -i ${name} web)"
+					said="setup"
+				fi
+				printf '.' >&2
+				sleep 15
+				waited=$(( waited + 15 ))
+				;;
+			*)
+				if [[ -z "${said}" ]]
+				then
+					win_info "waiting for Windows on 127.0.0.1:${port} (up to ${limit}s; progress: ${PROG} -i ${name} web)"
+					said="down"
+				fi
+				printf '.' >&2
+				sleep 3
+				waited=$(( waited + 3 ))
+				;;
+		esac
+	done
+	printf '\n' >&2
+	if [[ "${state}" == "setup" ]]
+	then
+		win_err "RDP answers but logging in still fails after ${limit}s. Either setup is not finished (check '${PROG} -i ${name} web') or the stored password is wrong (${PROG} -i ${name} password --force)"
+	else
+		win_err "Windows did not answer RDP within ${limit}s. A first install can take 30+ minutes: watch it with '${PROG} -i ${name} web', or pass --timeout"
+	fi
+	return 1
+}
+
+# win_rdp_run:
+# @name: instance
+# @...: extra FreeRDP arguments (one per element)
+#
+# Run FreeRDP with every argument on stdin, so the password is never visible in
+# /proc/<pid>/cmdline.
+win_rdp_run () {
+	local name="${1}"
+	shift
+	local extra
+	local -a args
+
+	win_rdp_prepare "${name}" || win_die "need FreeRDP 3 (sdl-freerdp3/xfreerdp3; package 'freerdp' in GUI images) and a stored password (${PROG} -i ${name} password)"
+	args=("${RDP_BASE[@]}" "/clipboard" "/sound" "/microphone" "/dynamic-resolution" "+auto-reconnect")
+	args+=("$@")
+	while IFS= read -r extra
+	do
+		[[ -n "${extra}" ]] && args+=("${extra}")
+	done < <(N="${name}" win_cfg_get '(.services.windows.instances[strenv(N)].rdp_args // [])[]')
+
+	if [[ -n "${RDP_LOG:-}" ]]
+	then
+		# FreeRDP's log goes to a file the caller inspects afterwards. Written
+		# directly, not through tee in a process substitution, which would
+		# still be writing when the caller reads it.
+		printf '%s\n' "${args[@]}" | KRB5_CONFIG="${RDP_KRB5}" "${RDP_CLIENT}" /args-from:stdin 2>> "${RDP_LOG}"
+	else
+		printf '%s\n' "${args[@]}" | KRB5_CONFIG="${RDP_KRB5}" "${RDP_CLIENT}" /args-from:stdin
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# Previews (called by fzf)
+# ---------------------------------------------------------------------------
+
+# cmd__preview:
+# @kind: what is being previewed
+# @key: the entry under the cursor
+cmd__preview () {
+	local kind="${1:-}"
+	local key="${2:-}"
+
+	case "${kind}" in
+		instance)
+			OPT_INSTANCE="${key}"
+			valid_instance_name "${key}" && win_instance_exists "${key}" && cmd_info_instance "${key}" 2>&1
+			;;
+		version)
+			V="${key}" yq -r '.versions[] | select(.id == strenv(V)) |
+				"\(.name)\n\nid:        \(.id)\ndownload:  ~\(.size)\nmin disk:  \(.min_disk // "32G")\n\n\(.notes // "")"' \
+				"${WIN_LIB_DIR}/versions.yaml" 2>/dev/null
+			;;
+		network)
+			case "${key}" in
+				full) printf 'full\n\nThe guest has normal NAT networking: internet, LAN, and the host.\nUse this for Windows Update, downloading vendor tools and drivers.\n' ;;
+				isolated) printf 'isolated\n\nThe guest cannot open connections to the internet or LAN.\nRDP, the web console and shared folders still work.\n\nGood for an offline flashing box, or for running tools you do\nnot want phoning home. Note: name lookups still resolve.\n\nFails closed: if the firewall rule cannot be installed the\ninstance is stopped.\n' ;;
+				none) printf 'none\n\nNo network card at all. Only the web console works:\nno RDP, no RemoteApp, no shared folders.\n' ;;
+			esac
+			;;
+		usb)
+			win_usb_preview "${key}"
+			;;
+		size)
+			printf '%s\n' "${key}"
+			;;
+		*)
+			printf '%s\n' "${key}"
+			;;
+	esac
+	return 0
+}
+
+# win_usb_preview:
+# @port: port path
+win_usb_preview () {
+	local port="${1}"
+	local class sub proto driver
+	local holders
+	local blocks
+
+	valid_usb_port "${port}" || return 0
+	[[ -d "${WIN_SYSFS}/${port}" ]] || { printf 'not plugged in\n'; return 0; }
+	printf '%s\n\n' "$(win_usb_label "${port}")"
+	printf 'port:      %s   (bus %s, port %s)\n' "${port}" "${port%%-*}" "${port#*-}"
+	printf 'id:        %s\n' "$(win_usb_id_of "${port}")"
+	printf 'speed:     %s Mb/s\n' "$(win_usb_attr "${port}" speed)"
+	printf 'serial:    %s\n' "$(win_usb_attr "${port}" serial)"
+	printf '\ninterfaces:\n'
+	while read -r class sub proto driver
+	do
+		printf '  %-24s host driver: %s\n' "$(win_usb_class_name "${class}")" "${driver}"
+	done < <(win_usb_interfaces "${port}")
+	holders="$(win_usb_holders "${port}" | paste -sd ' ')"
+	[[ -n "${holders}" ]] && printf '\nheld by:   %s\n' "${holders}"
+	printf '\n'
+	win_usb_is_hub "${port}" && printf 'WARNING: this is a hub; pass the device behind it instead.\n'
+	win_usb_is_boot_input "${port}" && printf 'WARNING: keyboard/mouse; the host loses it while attached.\n'
+	blocks="$(win_usb_mounted_blocks "${port}" | paste -sd ' ')"
+	[[ -n "${blocks}" ]] && printf 'WARNING: mounted on the host (%s); unmount it first.\n' "${blocks}"
+	printf '\nMatch by port: whatever is plugged into this socket, including the\n'
+	printf 'device after a firmware updater reboots it into DFU/bootloader mode\n'
+	printf 'with a new product id. Best for flashing.\n'
+	printf 'Match by id: this vendor:product in any socket.\n'
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: instances
+# ---------------------------------------------------------------------------
+
+# cmd_create:
+#
+# Set up a new instance. Every value can be given as a flag; whatever is
+# missing is asked for with fzf when there is a terminal, else it is an error
+# (or the default, with --yes).
+cmd_create () {
+	local name="" version="" cores="" ram="" disk="" fmt="" network="" username="" password=""
+	local language="" keyboard="" region="" autostart="" password_mode="" start="true"
+	local -a shares=()
+	local -a usb_ports=()
+	local -a usb_ids=()
+	local arg
+	local max_ram
+	local max_cores
+	local free_gb
+	local min_disk
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--name) name="${2:-}"; shift 2 ;;
+			--version) version="${2:-}"; shift 2 ;;
+			--cores) cores="${2:-}"; shift 2 ;;
+			--ram) ram="${2:-}"; shift 2 ;;
+			--disk) disk="${2:-}"; shift 2 ;;
+			--disk-format) fmt="${2:-}"; shift 2 ;;
+			--network) network="${2:-}"; shift 2 ;;
+			--user|--username) username="${2:-}"; shift 2 ;;
+			--password-stdin) password_mode="stdin"; shift ;;
+			--generate-password) password_mode="generate"; shift ;;
+			--language) language="${2:-}"; shift 2 ;;
+			--keyboard) keyboard="${2:-}"; shift 2 ;;
+			--region) region="${2:-}"; shift 2 ;;
+			--share) shares+=("${2:-}"); shift 2 ;;
+			--usb-port) usb_ports+=("${2:-}"); shift 2 ;;
+			--usb-id) usb_ids+=("${2:-}"); shift 2 ;;
+			--autostart) autostart="true"; shift ;;
+			--no-autostart) autostart="false"; shift ;;
+			--no-start) start="false"; shift ;;
+			-h|--help) help_create; return 0 ;;
+			*) win_usage_die "create: unknown option '${arg}'" ;;
+		esac
+	done
+
+	win_preflight
+	win_lock
+
+	max_cores="$(win_host_cores)"
+	max_ram="$(win_max_ram_gb)"
+	free_gb="$(win_free_gb "${WIN_DATA_DIR}")"
+
+	# 1. Name.
+	if [[ -z "${name}" ]]
+	then
+		if win_interactive
+		then
+			local suggestion="windows"
+			win_instance_exists "${suggestion}" && suggestion="windows$(( $(win_instances | wc -l) + 1 ))"
+			while :
+			do
+				name="$(win_prompt "Instance name (lowercase, e.g. tools, flasher)" "${suggestion}")" || win_die "cancelled"
+				if ! valid_instance_name "${name}"
+				then
+					win_warn "use a lowercase letter then letters, digits or '-' (max 31)"
+				elif win_instance_exists "${name}"
+				then
+					win_warn "'${name}' already exists"
+				else
+					break
+				fi
+			done
+		else
+			win_usage_die "create: --name is required without a terminal"
+		fi
+	fi
+	valid_instance_name "${name}" || win_usage_die "invalid instance name '${name}' (lowercase letter, then [a-z0-9-], max 31)"
+	win_instance_exists "${name}" && win_die "an instance named '${name}' already exists"
+
+	# 2. Windows version.
+	if [[ -z "${version}" ]]
+	then
+		version="$(win_default_setting version 11)"
+		if win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+		then
+			local -a versions
+			mapfile -t versions < <(yq -r '.versions[] | [.id, .name, ("~" + .size)] | @tsv' "${WIN_LIB_DIR}/versions.yaml" 2>/dev/null)
+			if (( ${#versions[@]} > 0 ))
+			then
+				version="$(win_pick 'Windows version (evaluation editions need no key; LTSC is the leanest)' version "${version}" "${versions[@]}")" || win_die "cancelled"
+			fi
+		fi
+	fi
+	valid_version "${version}" || win_usage_die "unknown Windows version '${version}' (see ${WIN_LIB_DIR}/versions.yaml, or pass an https:// ISO URL)"
+	min_disk="$(V="${version}" yq -r '.versions[] | select(.id == strenv(V)) | .min_disk // "32G"' "${WIN_LIB_DIR}/versions.yaml" 2>/dev/null)"
+	[[ "${min_disk}" =~ ^[0-9]+G$ ]] || min_disk="32G"
+
+	# 3. Cores.
+	if [[ -z "${cores}" ]]
+	then
+		cores="$(win_default_setting cores 4)"
+		(( cores > max_cores )) && cores="${max_cores}"
+		if win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+		then
+			local -a core_opts=()
+			local c
+			for (( c = 1; c <= max_cores; c++ ))
+			do
+				core_opts+=("${c}"$'\t'"cores")
+			done
+			cores="$(win_pick "CPU cores for the guest (host has ${max_cores})" "" "${cores}" "${core_opts[@]}")" || win_die "cancelled"
+		fi
+	fi
+	valid_cores "${cores}" || win_usage_die "invalid --cores '${cores}'"
+	(( 10#${cores} <= max_cores )) || win_usage_die "--cores ${cores} is more than the host's ${max_cores}"
+
+	# 4. RAM.
+	if [[ -z "${ram}" ]]
+	then
+		ram="$(win_default_setting ram 8G)"
+		(( ${ram%G} > max_ram )) && ram="${max_ram}G"
+		if win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+		then
+			local -a ram_opts=()
+			local r
+			for r in 2 3 4 6 8 12 16 24 32 48 64 96 128
+			do
+				(( r <= max_ram )) && ram_opts+=("${r}G"$'\t'"RAM")
+			done
+			ram="$(win_pick "Guest memory (host has $(win_host_mem_gb)G; 4G is the practical minimum for Windows 11)" "" "${ram}" "${ram_opts[@]}")" || win_die "cancelled"
+		fi
+	fi
+	valid_size "${ram}" || win_usage_die "invalid --ram '${ram}' (e.g. 8G)"
+	(( 10#${ram%G} >= 2 )) || win_usage_die "--ram must be at least 2G"
+	(( 10#${ram%G} <= max_ram )) || win_usage_die "--ram ${ram} leaves the host less than 2G (max ${max_ram}G)"
+
+	# 5. Disk.
+	if [[ -z "${disk}" ]]
+	then
+		disk="$(win_default_setting disk 64G)"
+		(( ${disk%G} < ${min_disk%G} )) && disk="${min_disk}"
+		if win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+		then
+			local -a disk_opts=()
+			local d
+			for d in 16 24 32 48 64 96 128 192 256 384 512 768 1024
+			do
+				(( d >= ${min_disk%G} && d + 10 <= free_gb )) && disk_opts+=("${d}G"$'\t'"virtual disk (sparse; grows as used)")
+			done
+			(( ${#disk_opts[@]} > 0 )) || win_die "not enough free space under ${WIN_DATA_DIR} (${free_gb}G free, need $(( ${min_disk%G} + 10 ))G)"
+			disk="$(win_pick "Virtual disk size (${free_gb}G free; can grow later, never shrink)" "" "${disk}" "${disk_opts[@]}")" || win_die "cancelled"
+		fi
+	fi
+	valid_size "${disk}" || win_usage_die "invalid --disk '${disk}' (e.g. 64G)"
+	(( 10#${disk%G} >= ${min_disk%G} )) || win_usage_die "--disk ${disk} is below the ${min_disk} this version needs"
+	if [[ -n "${free_gb}" ]] && (( 10#${disk%G} + 10 > free_gb ))
+	then
+		win_warn "disk ${disk} plus ~10G for the ISO exceeds the ${free_gb}G free; it is sparse, but it can fill the filesystem"
+	fi
+	fmt="${fmt:-$(win_default_setting disk_format raw)}"
+	valid_disk_format "${fmt}" || win_usage_die "invalid --disk-format '${fmt}' (raw or qcow2)"
+
+	# 6. Network.
+	if [[ -z "${network}" ]]
+	then
+		network="$(win_default_setting network full)"
+		if win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+		then
+			network="$(win_pick 'Network access for the guest' network "${network}" \
+				$'full\tinternet + LAN + host' $'isolated\thost only (RDP, shares); no internet/LAN' $'none\tno network card; web console only')" || win_die "cancelled"
+		fi
+	fi
+	valid_network "${network}" || win_usage_die "invalid --network '${network}' (full, isolated, none)"
+
+	# 7. Account.
+	if [[ -z "${username}" ]]
+	then
+		username="$(win_default_setting username "$(id -un)")"
+		[[ "${username}" =~ ^[A-Za-z0-9_-]{1,20}$ ]] || username="Docker"
+		if win_interactive && [[ "${OPT_YES}" != "true" ]]
+		then
+			username="$(win_prompt "Windows user name" "${username}")" || win_die "cancelled"
+		fi
+	fi
+	valid_username "${username}" || win_usage_die "invalid --user '${username}' ([A-Za-z0-9_-], max 20)"
+
+	case "${password_mode}" in
+		stdin)
+			IFS= read -r password || true
+			;;
+		generate)
+			password="$(win_generate_password)"
+			;;
+		"")
+			if win_interactive && [[ "${OPT_YES}" != "true" ]]
+			then
+				local again=""
+				while :
+				do
+					read -r -s -p "Windows password (empty: generate one): " password < /dev/tty; printf '\n' >&2
+					if [[ -z "${password}" ]]
+					then
+						password="$(win_generate_password)"
+						win_info "generated a password; it is stored in $(win_cred_file "${name}")"
+						break
+					fi
+					read -r -s -p "Again: " again < /dev/tty; printf '\n' >&2
+					[[ "${password}" == "${again}" ]] && break
+					win_warn "passwords did not match"
+				done
+			else
+				password="$(win_generate_password)"
+			fi
+			;;
+	esac
+	valid_password "${password}" || win_usage_die "the password must be 1-64 printable characters"
+
+	# 8. Locale. dockur takes a language name (English, German, ...) and
+	# region/keyboard codes (en-US); derive the codes from the host locale.
+	if [[ -z "${region}" ]]
+	then
+		region="$(win_default_setting region "")"
+		if [[ -z "${region}" ]]
+		then
+			local lang="${LANG:-en_US.UTF-8}"
+			lang="${lang%%.*}"
+			[[ "${lang}" =~ ^[a-z]{2}_[A-Z]{2}$ ]] && region="${lang/_/-}"
+		fi
+	fi
+	[[ -z "${keyboard}" ]] && keyboard="$(win_default_setting keyboard "${region}")"
+	[[ -z "${language}" ]] && language="$(win_default_setting language "")"
+	if [[ -z "${language}" ]] && win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+	then
+		language="$(win_pick 'Windows display language' "" "English" \
+			English "English (UK)" German French Spanish Italian Portuguese Dutch Polish Swedish Norwegian Danish Finnish \
+			Czech Hungarian Russian Ukrainian Turkish Greek Japanese Korean Chinese Arabic Hebrew)" || win_die "cancelled"
+		[[ "${language}" == "English" ]] && language=""
+	fi
+	local word
+	for word in "${language}" "${keyboard}" "${region}"
+	do
+		[[ -z "${word}" ]] || valid_locale_word "${word}" || win_usage_die "invalid language/keyboard/region '${word}'"
+	done
+
+	# 9. Shared folders, as NAME=PATH[:ro].
+	if (( ${#shares[@]} == 0 )) && win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+	then
+		local -a candidates=()
+		local dir
+		for dir in Downloads Documents Projects Pictures Music Videos Desktop source
+		do
+			[[ -d "${HOME}/${dir}" ]] && candidates+=("${dir,,}=${HOME}/${dir}")
+		done
+		candidates+=("(custom path)")
+		local picked
+		picked="$(printf '%s\n' "${candidates[@]}" | win_fzf --multi --preview-window=hidden \
+			--header="Extra shared folders (TAB to select, ENTER when done; ~/Windows/${name} is always shared)")" || picked=""
+		while IFS= read -r arg
+		do
+			[[ -n "${arg}" ]] || continue
+			if [[ "${arg}" == "(custom path)" ]]
+			then
+				local custom_path custom_name
+				custom_path="$(win_prompt "Host folder to share")" || continue
+				custom_name="$(win_prompt "Name inside Windows" "$(basename -- "${custom_path}")")" || continue
+				shares+=("${custom_name}=${custom_path}")
+			else
+				shares+=("${arg}")
+			fi
+		done <<< "${picked}"
+	fi
+
+	# 10. Permanent USB devices.
+	if (( ${#usb_ports[@]} == 0 && ${#usb_ids[@]} == 0 )) && win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+	then
+		if win_confirm "Attach USB devices to '${name}' permanently now? (you can also do it later, or temporarily)"
+		then
+			local -a picked_ports
+			mapfile -t picked_ports < <(win_usb_pick "Devices to attach to ${name} on every start (TAB to select)" "true")
+			local how="port"
+			if (( ${#picked_ports[@]} > 0 ))
+			then
+				how="$(win_pick 'Match the devices by' "" port \
+					$'port\tthe physical socket; survives DFU/bootloader re-enumeration (flashing)' \
+					$'id\tvendor:product; follows the device to any socket')" || how="port"
+			fi
+			for arg in "${picked_ports[@]}"
+			do
+				if [[ "${how}" == "id" ]]
+				then
+					usb_ids+=("$(win_usb_id_of "${arg}")")
+				else
+					usb_ports+=("${arg}")
+				fi
+			done
+		fi
+	fi
+	for arg in "${usb_ports[@]}"
+	do
+		valid_usb_port "${arg}" || win_usage_die "invalid --usb-port '${arg}' (e.g. 3-2 or 1-4.3; see: ${PROG} usb list)"
+	done
+	for arg in "${usb_ids[@]}"
+	do
+		valid_usb_id "${arg}" || win_usage_die "invalid --usb-id '${arg}' (e.g. 046d:c52b)"
+	done
+
+	# 11. Autostart.
+	if [[ -z "${autostart}" ]]
+	then
+		autostart="$(win_default_setting autostart false)"
+		if win_have_fzf && [[ "${OPT_YES}" != "true" ]]
+		then
+			autostart="$(win_pick 'Start this instance with your session?' "" "${autostart}" \
+				$'false\tstart on demand (connect starts it)' $'true\tstart at login')" || win_die "cancelled"
+		fi
+	fi
+	[[ "${autostart}" =~ ^(true|false)$ ]] || win_usage_die "invalid autostart '${autostart}'"
+
+	# Validate shares before anything is written.
+	local -a share_names=() share_paths=() share_ro=()
+	local spec sname spath sro
+	for spec in "${shares[@]}"
+	do
+		[[ "${spec}" == *=* ]] || win_usage_die "--share takes NAME=PATH[:ro], got '${spec}'"
+		sname="${spec%%=*}"
+		spath="${spec#*=}"
+		sro="false"
+		if [[ "${spath}" == *:ro ]]
+		then
+			sro="true"
+			spath="${spath%:ro}"
+		fi
+		spath="$(win_check_share "${name}" "${sname}" "${spath}" "${share_names[*]}")" || exit 2
+		share_names+=("${sname}")
+		share_paths+=("${spath}")
+		share_ro+=("${sro}")
+	done
+
+	# 12. Summary.
+	local web rdp
+	web="$(win_alloc_port "${WIN_BASE_WEB_PORT}" "")" || win_die "no free port for the web console"
+	rdp="$(win_alloc_port "${WIN_BASE_RDP_PORT}" "" "${web}")" || win_die "no free port for RDP"
+
+	{
+		printf '\n%sNew Windows instance%s\n' "${C_BOLD}" "${C_RESET}"
+		printf '  name:      %s\n' "${name}"
+		printf '  version:   %s\n' "${version}"
+		printf '  cores:     %s\n' "${cores}"
+		printf '  ram:       %s\n' "${ram}"
+		printf '  disk:      %s (%s)\n' "${disk}" "${fmt}"
+		printf '  network:   %s\n' "${network}"
+		printf '  user:      %s\n' "${username}"
+		printf '  locale:    language=%s region=%s keyboard=%s\n' "${language:-English}" "${region:-default}" "${keyboard:-default}"
+		printf '  ports:     web 127.0.0.1:%s  rdp 127.0.0.1:%s\n' "${web}" "${rdp}"
+		printf '  shares:    %s (always)' "$(win_default_share "${name}")"
+		local i
+		for (( i = 0; i < ${#share_names[@]}; i++ ))
+		do
+			printf ', %s=%s%s' "${share_names[i]}" "${share_paths[i]}" "$([[ "${share_ro[i]}" == true ]] && printf ' (ro)')"
+		done
+		printf '\n'
+		printf '  usb:       %s\n' "$(printf '%s ' "${usb_ports[@]/#/port }" "${usb_ids[@]/#/id }" | sed 's/^ *//; s/ *$//')"
+		printf '  autostart: %s\n\n' "${autostart}"
+	} >&2
+	if win_interactive && [[ "${OPT_YES}" != "true" ]]
+	then
+		win_confirm "Create '${name}'?" || win_die "cancelled"
+	fi
+
+	# Write settings.
+	N="${name}" VER="${version}" RAM="${ram}" DISK="${disk}" FMT="${fmt}" NET="${network}" \
+	USERNAME_V="${username}" LANG_V="${language}" KB="${keyboard}" REG="${region}" \
+	CORES="${cores}" AUTO="${autostart}" WEB="${web}" RDP="${rdp}" CREATED="$(date -Iseconds)" \
+		win_cfg_edit '.services.windows.instances[strenv(N)] = {
+			"version": strenv(VER), "cores": env(CORES), "ram": strenv(RAM), "disk": strenv(DISK),
+			"disk_format": strenv(FMT), "network": strenv(NET), "username": strenv(USERNAME_V),
+			"language": strenv(LANG_V), "keyboard": strenv(KB), "region": strenv(REG),
+			"autostart": env(AUTO), "ports": {"web": env(WEB), "rdp": env(RDP)},
+			"usb": [], "shares": [], "apps": [], "rdp_args": [], "extra_args": "",
+			"pci": [], "rootful": false, "created": strenv(CREATED)}'
+	local i
+	for (( i = 0; i < ${#share_names[@]}; i++ ))
+	do
+		N="${name}" SN="${share_names[i]}" SP="${share_paths[i]}" SR="${share_ro[i]}" \
+			win_cfg_edit '.services.windows.instances[strenv(N)].shares += [{"name": strenv(SN), "path": strenv(SP), "readonly": env(SR)}]'
+	done
+	for arg in "${usb_ports[@]}"
+	do
+		N="${name}" V="${arg}" win_cfg_edit '.services.windows.instances[strenv(N)].usb += [{"match": "port", "value": strenv(V)}]'
+	done
+	for arg in "${usb_ids[@]}"
+	do
+		N="${name}" V="${arg}" win_cfg_edit '.services.windows.instances[strenv(N)].usb += [{"match": "id", "value": strenv(V)}]'
+	done
+	[[ -z "$(win_default_instance)" ]] && N="${name}" win_cfg_edit '.services.windows.default = strenv(N)'
+
+	win_store_password "${name}" "${username}" "${password}" || win_die "could not store credentials"
+	win_apply "${name}"
+	if (( ${#usb_ports[@]} + ${#usb_ids[@]} > 0 ))
+	then
+		win_usb_sync_rules "${name}" permanent || win_warn "udev rules not written; run: ${PROG} -i ${name} usb rules --sync"
+	fi
+	[[ "${autostart}" == "true" ]] && systemctl --user enable "$(win_unit_name "${name}")" > /dev/null 2>&1
+
+	win_ok "created '${name}'"
+	if [[ "${start}" == "true" ]]
+	then
+		cmd_start_instance "${name}" || exit 1
+		win_info "Windows is downloading and installing; this takes 10-40 minutes"
+		if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v xdg-open > /dev/null 2>&1
+		then
+			sleep 2
+			xdg-open "http://127.0.0.1:${web}" > /dev/null 2>&1 &
+		fi
+	fi
+	cat >&2 <<EOF
+
+  Watch the install:   ${PROG} -i ${name} web      (http://127.0.0.1:${web})
+  Connect when ready:  ${PROG} -i ${name} connect
+  Shared folder:       $(win_default_share "${name}")  ->  \\\\host.lan\\Data in Windows
+  Attach hardware:     ${PROG} -i ${name} usb attach
+EOF
+}
+
+# win_check_share:
+# @instance: instance name
+# @name: share name
+# @path: host path as given
+# @taken: space-separated names already used
+#
+# Validate a share and print its canonical path.
+win_check_share () {
+	local instance="${1}"
+	local name="${2}"
+	local path="${3}"
+	local taken="${4:-}"
+	local canonical
+	local storage
+
+	valid_share_name "${name}" || { win_err "invalid share name '${name}' (letters, digits, - and _, max 32)"; return 1; }
+	if [[ " ${taken} " == *" ${name} "* ]]
+	then
+		win_err "share '${name}' already exists"
+		return 1
+	fi
+	path="${path/#\~/${HOME}}"
+	canonical="$(realpath -e -- "${path}" 2>/dev/null)" || { win_err "share path '${path}' does not exist"; return 1; }
+	[[ -d "${canonical}" ]] || { win_err "share path '${canonical}' is not a directory"; return 1; }
+	valid_share_path "${canonical}" || { win_err "share path '${canonical}' contains characters podman cannot mount (: % \$ \" \\ ; or control characters)"; return 1; }
+	if [[ "${canonical}" == "/" || "${canonical}" == "$(realpath -e -- "${HOME}")" ]]
+	then
+		win_err "refusing to share '${canonical}' whole; share a folder inside it"
+		return 1
+	fi
+	storage="$(win_storage_dir "${instance}")"
+	if [[ "${canonical}/" == "${WIN_DATA_DIR}/"* || "${WIN_DATA_DIR}/" == "${canonical}/"* || "${storage}/" == "${canonical}/"* ]]
+	then
+		win_err "refusing to share a folder that contains or is inside the VM storage (${WIN_DATA_DIR})"
+		return 1
+	fi
+	printf '%s\n' "${canonical}"
+}
+
+# cmd_list:
+#
+# One line per instance.
+cmd_list () {
+	local name
+	local default
+	local state
+	local usb
+	local count=0
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple list "List every instance" "${PROG} list"; return 0; }
+	default="$(win_default_instance)"
+	printf '%-2s%-16s %-9s %-8s %5s %5s %6s %-9s %-15s %-15s %s\n' "" NAME STATE VERSION CORES RAM DISK NETWORK WEB RDP USB
+	while IFS= read -r name
+	do
+		count=$(( count + 1 ))
+		state="$(win_state "${name}")"
+		usb="$(win_usb_summary "${name}")"
+		printf '%-2s%-16s %-9s %-8s %5s %5s %6s %-9s %-15s %-15s %s\n' \
+			"$([[ "${name}" == "${default}" ]] && printf '*')" "${name}" "${state}" \
+			"$(win_iget "${name}" version)" "$(win_iget "${name}" cores)" "$(win_iget "${name}" ram)" \
+			"$(win_iget "${name}" disk)" "$(win_iget "${name}" network)" \
+			"127.0.0.1:$(win_iget "${name}" ports.web)" "127.0.0.1:$(win_iget "${name}" ports.rdp)" "${usb:--}"
+	done < <(win_instances)
+	if (( count == 0 ))
+	then
+		printf '\nNo instances yet. Create one: %s create\n' "${PROG}"
+	else
+		printf '\n* default instance   + permanent USB   ~ temporary USB\n'
+	fi
+}
+
+# cmd_info_instance:
+# @name: instance
+cmd_info_instance () {
+	local name="${1}"
+
+	printf '%sWindows instance %s%s\n' "${C_BOLD}" "${name}" "${C_RESET}"
+	printf '  state:      %s%s\n' "$(win_state "${name}")" "$(win_is_installed "${name}" && printf ' (installed)' || printf ' (not installed yet)')"
+	printf '  unit:       %s\n' "$(win_unit_name "${name}")"
+	printf '  image:      %s\n' "$(win_image "${name}")"
+	printf '  storage:    %s\n' "$(win_storage_dir "${name}")"
+	printf '  web:        http://127.0.0.1:%s\n' "$(win_iget "${name}" ports.web)"
+	printf '  rdp:        127.0.0.1:%s\n' "$(win_iget "${name}" ports.rdp)"
+	printf '  settings:\n'
+	N="${name}" win_cfg_get '.services.windows.instances[strenv(N)]' | sed 's/^/    /'
+}
+
+# cmd_info:
+cmd_info () {
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple info "Show one instance's configuration" "${PROG} -i tools info"; return 0; }
+	win_resolve_instance
+	cmd_info_instance "${RESOLVED_INSTANCE}"
+}
+
+# cmd_default:
+# @name: optional new default
+cmd_default () {
+	local name="${1:-}"
+
+	case "${name}" in
+		-h|--help) help_simple default "Show or set the default instance" "${PROG} default" "${PROG} default tools"; return 0 ;;
+		"")
+			name="$(win_default_instance)"
+			[[ -n "${name}" ]] && printf '%s\n' "${name}" || { win_info "no default instance set"; return 1; }
+			return 0
+			;;
+	esac
+	valid_instance_name "${name}" && win_instance_exists "${name}" || win_die "no instance named '${name}'"
+	win_lock
+	N="${name}" win_cfg_edit '.services.windows.default = strenv(N)'
+	win_ok "default instance is now '${name}'"
+}
+
+# cmd_clone:
+# @src: instance to copy
+# @dst: new name
+#
+# The copy gets its own ports and no USB devices (two VMs cannot share one).
+# Windows inside is an identical machine: same computer name and SID.
+cmd_clone () {
+	local src="${1:-}"
+	local dst="${2:-}"
+	local web rdp
+	local password username
+
+	[[ "${src}" == "-h" || "${src}" == "--help" ]] && { help_simple clone "Copy a stopped instance" "${PROG} clone tools tools-test"; return 0; }
+	[[ -n "${src}" && -n "${dst}" ]] || win_usage_die "clone needs SRC and DST"
+	valid_instance_name "${src}" && win_instance_exists "${src}" || win_die "no instance named '${src}'"
+	valid_instance_name "${dst}" || win_usage_die "invalid instance name '${dst}'"
+	win_instance_exists "${dst}" && win_die "an instance named '${dst}' already exists"
+	win_lock
+	win_require_stopped "${src}" "cloning it"
+
+	web="$(win_alloc_port "${WIN_BASE_WEB_PORT}" "")" || win_die "no free port"
+	rdp="$(win_alloc_port "${WIN_BASE_RDP_PORT}" "" "${web}")" || win_die "no free port"
+	S="${src}" D="${dst}" WEB="${web}" RDP="${rdp}" CREATED="$(date -Iseconds)" win_cfg_edit '
+		.services.windows.instances[strenv(D)] = .services.windows.instances[strenv(S)] |
+		.services.windows.instances[strenv(D)].ports = {"web": env(WEB), "rdp": env(RDP)} |
+		.services.windows.instances[strenv(D)].usb = [] |
+		.services.windows.instances[strenv(D)].autostart = false |
+		.services.windows.instances[strenv(D)].created = strenv(CREATED)'
+
+	win_info "copying disk (reflinked where the filesystem supports it)"
+	mkdir -p "${WIN_DATA_DIR}/${dst}" || win_die "cannot create ${WIN_DATA_DIR}/${dst}"
+	mkdir -p "$(win_storage_dir "${dst}")" && chattr +C "$(win_storage_dir "${dst}")" > /dev/null 2>&1
+	if ! cp -a --reflink=auto -- "$(win_storage_dir "${src}")/." "$(win_storage_dir "${dst}")/"
+	then
+		D="${dst}" win_cfg_edit 'del(.services.windows.instances[strenv(D)])'
+		rm -rf -- "${WIN_DATA_DIR:?}/${dst}"
+		win_die "copying the disk failed; nothing was created"
+	fi
+	if [[ -d "$(win_oem_hook_dir "${src}")" ]]
+	then
+		mkdir -p "$(win_oem_hook_dir "${dst}")" && cp -a -- "$(win_oem_hook_dir "${src}")/." "$(win_oem_hook_dir "${dst}")/"
+	fi
+	username="$(win_read_credential "${src}" USERNAME)" || username="$(win_iget "${src}" username)"
+	password="$(win_read_credential "${src}" PASSWORD)" || password="$(win_generate_password)"
+	win_store_password "${dst}" "${username}" "${password}" || win_die "could not store credentials"
+	win_apply "${dst}"
+	win_ok "cloned '${src}' to '${dst}' (web ${web}, rdp ${rdp})"
+	win_warn "the clone is the same Windows machine (computer name, SID); rename it inside Windows before joining a domain"
+}
+
+# cmd_rename:
+# @old: current name
+# @new: new name
+cmd_rename () {
+	local old="${1:-}"
+	local new="${2:-}"
+	local scope dir
+
+	[[ "${old}" == "-h" || "${old}" == "--help" ]] && { help_simple rename "Rename a stopped instance" "${PROG} rename windows tools"; return 0; }
+	[[ -n "${old}" && -n "${new}" ]] || win_usage_die "rename needs OLD and NEW"
+	valid_instance_name "${old}" && win_instance_exists "${old}" || win_die "no instance named '${old}'"
+	valid_instance_name "${new}" || win_usage_die "invalid instance name '${new}'"
+	win_instance_exists "${new}" && win_die "an instance named '${new}' already exists"
+	win_lock
+	win_require_stopped "${old}" "renaming it"
+
+	local password username
+	username="$(win_read_credential "${old}" USERNAME)" || username="$(win_iget "${old}" username)"
+	password="$(win_read_credential "${old}" PASSWORD)" || password=""
+
+	systemctl --user disable "$(win_unit_name "${old}")" > /dev/null 2>&1
+	podman rm -f "$(win_container_name "${old}")" > /dev/null 2>&1
+	[[ -d "${WIN_DATA_DIR}/${old}" ]] && { mv -T -- "${WIN_DATA_DIR}/${old}" "${WIN_DATA_DIR}/${new}" || win_die "could not move ${WIN_DATA_DIR}/${old}"; }
+	[[ -d "${WIN_CRED_DIR}/${old}" ]] && mv -T -- "${WIN_CRED_DIR}/${old}" "${WIN_CRED_DIR}/${new}"
+	[[ -d "$(win_default_share "${old}")" && ! -e "$(win_default_share "${new}")" ]] && mv -T -- "$(win_default_share "${old}")" "$(win_default_share "${new}")"
+	O="${old}" NW="${new}" win_cfg_edit '
+		.services.windows.instances[strenv(NW)] = .services.windows.instances[strenv(O)] |
+		del(.services.windows.instances[strenv(O)]) |
+		with(select(.services.windows.default == strenv(O)); .services.windows.default = strenv(NW))'
+	rm -f -- "$(win_quadlet_path "${old}")" "$(win_desktop_file "${old}")" "${WIN_APPS_DIR}/immutablue-windows-${old}-"*.desktop
+	podman secret rm "$(win_secret_name "${old}")" > /dev/null 2>&1
+	[[ -n "${password}" ]] && win_store_password "${new}" "${username}" "${password}"
+	for scope in permanent temporary
+	do
+		[[ "${scope}" == "permanent" ]] && dir="${WIN_UDEV_ETC}" || dir="${WIN_UDEV_RUN}"
+		if [[ -e "$(win_rule_file "${old}" "${dir}")" ]]
+		then
+			win_sudo rm -f -- "$(win_rule_file "${old}" "${dir}")"
+		fi
+	done
+	win_usb_sync_rules "${new}" permanent || true
+	win_apply "${new}"
+	[[ "$(win_iget "${new}" autostart)" == "true" ]] && systemctl --user enable "$(win_unit_name "${new}")" > /dev/null 2>&1
+	win_ok "renamed '${old}' to '${new}'"
+}
+
+# win_trash:
+# @path: file or directory
+#
+# Move to the desktop trash rather than deleting: a Windows disk is hours of
+# work. gio first (it knows every trash location), else the XDG trash by hand.
+win_trash () {
+	local path="${1}"
+	local trash="${XDG_DATA_HOME:-${HOME}/.local/share}/Trash"
+	local base
+	local dest
+
+	[[ -e "${path}" ]] || return 0
+	if command -v gio > /dev/null 2>&1 && gio trash -- "${path}" 2>/dev/null
+	then
+		return 0
+	fi
+	if command -v trash-put > /dev/null 2>&1 && trash-put -- "${path}" 2>/dev/null
+	then
+		return 0
+	fi
+	mkdir -p "${trash}/files" "${trash}/info" || return 1
+	base="$(basename -- "${path}")"
+	dest="${base}"
+	while [[ -e "${trash}/files/${dest}" ]]
+	do
+		dest="${base}.$(date +%s%N)"
+	done
+	printf '[Trash Info]\nPath=%s\nDeletionDate=%s\n' "$(realpath -- "${path}")" "$(date +%Y-%m-%dT%H:%M:%S)" > "${trash}/info/${dest}.trashinfo" || return 1
+	mv -T -- "${path}" "${trash}/files/${dest}"
+}
+
+# cmd_remove:
+#
+# Delete an instance: stop it, remove units, rules, launchers, the secret and
+# the settings entry, and move its disk to the trash (unless --keep-disk).
+cmd_remove () {
+	local name
+	local keep="false"
+	local arg
+	local reply=""
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--keep-disk) keep="true"; shift ;;
+			-h|--help) help_simple remove "Delete an instance and trash its disk" "${PROG} -i old remove" "${PROG} -i old remove --keep-disk --yes"; return 0 ;;
+			*) win_usage_die "remove: unknown option '${arg}'" ;;
+		esac
+	done
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+
+	if [[ "${OPT_YES}" != "true" ]]
+	then
+		win_interactive || win_die "refusing to remove '${name}' without a terminal; pass --yes"
+		printf 'This removes instance "%s"%s.\n' "${name}" "$([[ "${keep}" == "true" ]] && printf ' but keeps its disk' || printf ' and moves its disk (%s) to the trash' "$(win_storage_dir "${name}")")" >&2
+		read -r -p "Type the instance name to confirm: " reply < /dev/tty
+		[[ "${reply}" == "${name}" ]] || win_die "not confirmed; nothing removed"
+	fi
+
+	systemctl --user stop "$(win_unit_name "${name}")" > /dev/null 2>&1
+	systemctl --user disable "$(win_unit_name "${name}")" > /dev/null 2>&1
+	podman rm -f "$(win_container_name "${name}")" > /dev/null 2>&1
+	rm -f -- "$(win_quadlet_path "${name}")" "$(win_desktop_file "${name}")" "${WIN_APPS_DIR}/immutablue-windows-${name}-"*.desktop
+	win_systemd_reload
+	podman secret rm "$(win_secret_name "${name}")" > /dev/null 2>&1
+
+	# Drop the settings entry first, so rule sync renders "no devices".
+	local had_rules="false"
+	[[ -e "$(win_rule_file "${name}" "${WIN_UDEV_ETC}")" || -e "$(win_rule_file "${name}" "${WIN_UDEV_RUN}")" ]] && had_rules="true"
+	N="${name}" win_cfg_edit 'del(.services.windows.instances[strenv(N)]) | with(select(.services.windows.default == strenv(N)); del(.services.windows.default))'
+	rm -rf -- "$(win_run_dir "${name}")"
+	if [[ "${had_rules}" == "true" ]]
+	then
+		# With the settings entry and the temporary list gone, syncing removes
+		# both rule files and hands the devices they granted back to root.
+		win_usb_sync_rules "${name}" permanent || win_warn "could not remove $(win_rule_file "${name}" "${WIN_UDEV_ETC}")"
+		win_usb_sync_rules "${name}" temporary || win_warn "could not remove $(win_rule_file "${name}" "${WIN_UDEV_RUN}")"
+	fi
+	rm -rf -- "${WIN_CRED_DIR:?}/${name}"
+	if [[ "${keep}" == "true" ]]
+	then
+		win_ok "removed '${name}'; its disk is still in $(win_storage_dir "${name}")"
+	else
+		if win_trash "${WIN_DATA_DIR}/${name}"
+		then
+			win_ok "removed '${name}'; its disk is in the trash"
+		else
+			win_warn "removed '${name}' but could not trash ${WIN_DATA_DIR}/${name}; delete it yourself"
+		fi
+	fi
+	[[ -d "$(win_default_share "${name}")" ]] && win_info "the shared folder $(win_default_share "${name}") was left in place"
+	return 0
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: lifecycle
+# ---------------------------------------------------------------------------
+
+# win_preflight:
+#
+# Can this host run a Windows VM at all?
+win_preflight () {
+	[[ "$(uname -s)" == "Linux" ]] || win_die "Windows VMs need Linux KVM; this backend (e.g. freebsd-be) has no KVM"
+	win_need podman "to run the Windows container"
+	win_need yq "to read and write settings"
+	win_need systemctl "to manage the instance's user service"
+	[[ -e /dev/kvm || -n "${IMMUTABLUE_WINDOWS_SKIP_KVM:-}" ]] || win_die "/dev/kvm is missing: enable virtualization (VT-x/AMD-V) in firmware, then reboot"
+	win_image "_probe" > /dev/null
+}
+
+# cmd_start_instance:
+# @name: instance
+cmd_start_instance () {
+	local name="${1}"
+
+	if [[ ! -f "$(win_quadlet_path "${name}")" ]]
+	then
+		win_apply "${name}"
+	fi
+	# A fresh QEMU starts without any temporary devices.
+	rm -f -- "$(win_temp_usb_file "${name}")"
+	mkdir -p "$(win_run_dir "${name}")"
+	win_info "starting '${name}'"
+	if ! systemctl --user start "$(win_unit_name "${name}")"
+	then
+		win_err "could not start '${name}'. Recent log:"
+		journalctl --user -u "$(win_unit_name "${name}")" -n 20 --no-pager >&2 2>/dev/null
+		return 1
+	fi
+	win_ok "'${name}' is running (web console: http://127.0.0.1:$(win_iget "${name}" ports.web))"
+}
+
+# cmd_stop_instance:
+# @name: instance
+cmd_stop_instance () {
+	local name="${1}"
+
+	win_info "stopping '${name}' (Windows gets up to two minutes to shut down)"
+	systemctl --user stop "$(win_unit_name "${name}")" || return 1
+	if [[ -n "$(win_usb_temporary "${name}")" ]]
+	then
+		rm -f -- "$(win_temp_usb_file "${name}")"
+	fi
+	win_usb_sync_rules "${name}" temporary > /dev/null 2>&1 || true
+	win_ok "'${name}' stopped"
+}
+
+# cmd_restart_instance:
+# @name: instance
+cmd_restart_instance () {
+	cmd_stop_instance "${1}" && cmd_start_instance "${1}"
+}
+
+cmd_start () {
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple start "Start an instance" "${PROG} -i tools start"; return 0; }
+	win_preflight
+	win_resolve_instance
+	cmd_start_instance "${RESOLVED_INSTANCE}"
+}
+
+cmd_stop () {
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple stop "Shut an instance down" "${PROG} -i tools stop"; return 0; }
+	win_resolve_instance
+	cmd_stop_instance "${RESOLVED_INSTANCE}"
+}
+
+cmd_restart () {
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple restart "Stop then start an instance" "${PROG} -i tools restart"; return 0; }
+	win_preflight
+	win_resolve_instance
+	cmd_restart_instance "${RESOLVED_INSTANCE}"
+}
+
+# cmd_status:
+cmd_status () {
+	local name
+	local state
+	local port
+	local network
+	local match value
+	local present
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple status "State, readiness, isolation and devices" "${PROG} -i tools status"; return 0; }
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	state="$(win_state "${name}")"
+	port="$(win_iget "${name}" ports.rdp)"
+	network="$(win_iget "${name}" network)"
+
+	printf '%s%s%s: %s\n' "${C_BOLD}" "${name}" "${C_RESET}" "${state}"
+	if [[ "${state}" == "running" ]]
+	then
+		if [[ "${network}" == "none" ]]
+		then
+			printf '  rdp:        unavailable (network=none)\n'
+		else
+			case "$(win_rdp_state "${name}")" in
+				ready) printf '  rdp:        ready on 127.0.0.1:%s\n' "${port}" ;;
+				listening) printf '  rdp:        listening on 127.0.0.1:%s (install FreeRDP 3 to check logon)\n' "${port}" ;;
+				setup) printf '  rdp:        answering, but logon fails: setup still running, or the stored password is wrong (see: %s -i %s web)\n' "${PROG}" "${name}" ;;
+				*) printf '  rdp:        not up yet (booting or installing; see: %s -i %s web)\n' "${PROG}" "${name}" ;;
+			esac
+		fi
+		if [[ "${network}" == "isolated" ]]
+		then
+			if win_isolation_rule_present "$(win_container_name "${name}")"
+			then
+				printf '  network:    isolated (enforced)\n'
+			else
+				printf '  network:    isolated, %sNOT ENFORCED%s - stop the instance and check logs\n' "${C_RED}" "${C_RESET}"
+			fi
+		else
+			printf '  network:    %s\n' "${network}"
+		fi
+	else
+		printf '  network:    %s\n' "${network}"
+	fi
+	printf '  web:        http://127.0.0.1:%s\n' "$(win_iget "${name}" ports.web)"
+	printf '  resources:  %s cores, %s RAM, %s disk\n' "$(win_iget "${name}" cores)" "$(win_iget "${name}" ram)" "$(win_iget "${name}" disk)"
+	printf '  usb:\n'
+	local scope found
+	while IFS=$'\t' read -r scope match value
+	do
+		[[ -n "${match}" ]] || continue
+		present="not plugged in"
+		if [[ "${match}" == "port" && -d "${WIN_SYSFS}/${value}" ]]
+		then
+			present="$(win_usb_label "${value}") [$(win_usb_id_of "${value}")]"
+		elif [[ "${match}" == "id" ]]
+		then
+			found="$(win_usb_port_for_id "${value}" | head -n1)"
+			[[ -n "${found}" ]] && present="$(win_usb_label "${found}") on port ${found}"
+		fi
+		printf '    %-10s %-5s %-12s %s\n' "${scope}" "${match}" "${value}" "${present}"
+	done < <(win_usb_permanent "${name}" | sed 's/^/permanent\t/'; win_usb_temporary "${name}" | sed 's/^/temporary\t/')
+	printf '  shares:     %s -> \\\\host.lan\\Data\n' "$(win_default_share "${name}")"
+	local sname spath sro
+	while IFS=$'\t' read -r sname spath sro
+	do
+		[[ -n "${sname}" ]] || continue
+		printf '              %s -> \\\\host.lan\\Data\\%s%s\n' "${spath}" "${sname}" "$([[ "${sro}" == true ]] && printf ' (read-only)')"
+	done < <(win_shares "${name}")
+}
+
+cmd_logs () {
+	local name
+	local -a follow=()
+
+	case "${1:-}" in
+		-h|--help) help_simple logs "Show container output" "${PROG} -i tools logs" "${PROG} -i tools logs -f"; return 0 ;;
+		-f|--follow) follow=(-f) ;;
+	esac
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	if [[ "$(win_state "${name}")" != "absent" ]]
+	then
+		podman logs "${follow[@]}" "$(win_container_name "${name}")"
+	else
+		journalctl --user -u "$(win_unit_name "${name}")" --no-pager "${follow[@]}"
+	fi
+}
+
+cmd_web () {
+	local url
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple web "Open the browser console" "${PROG} -i tools web"; return 0; }
+	win_resolve_instance
+	url="http://127.0.0.1:$(win_iget "${RESOLVED_INSTANCE}" ports.web)"
+	win_is_running "${RESOLVED_INSTANCE}" || win_warn "'${RESOLVED_INSTANCE}' is not running; start it first"
+	printf '%s\n' "${url}"
+	if command -v xdg-open > /dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]
+	then
+		xdg-open "${url}" > /dev/null 2>&1 &
+	fi
+}
+
+# win_ensure_running_ready:
+# @name: instance
+# @timeout: seconds
+#
+# Start the instance if needed and wait for RDP. Sets STARTED_HERE.
+win_ensure_running_ready () {
+	local name="${1}"
+	local limit="${2}"
+
+	STARTED_HERE="false"
+	[[ "$(win_iget "${name}" network)" == "none" ]] && win_die "'${name}' has network=none, so there is no RDP; use '${PROG} -i ${name} web', or: ${PROG} -i ${name} set network isolated"
+	if ! win_is_running "${name}"
+	then
+		cmd_start_instance "${name}" || exit 1
+		STARTED_HERE="true"
+	fi
+	win_wait_ready "${name}" "${limit}" || exit 1
+}
+
+# cmd_connect:
+#
+# Full desktop over RDP. Stops the instance afterwards only if this command
+# started it (or --stop), so connecting to a VM you left running leaves it
+# running.
+cmd_connect () {
+	local name
+	local keep="auto"
+	local timeout=900
+	local -a extra=()
+	local arg
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			-k|--keep-alive) keep="true"; shift ;;
+			--stop) keep="false"; shift ;;
+			-f|--fullscreen) extra+=("/f" "/floatbar:sticky:off,default:visible,show:fullscreen"); shift ;;
+			--scale)
+				[[ "${2:-}" =~ ^(100|140|180)$ ]] || win_usage_die "--scale takes 100, 140 or 180"
+				extra+=("/scale:${2}"); shift 2 ;;
+			--timeout)
+				[[ "${2:-}" =~ ^[0-9]+$ ]] || win_usage_die "--timeout takes seconds"
+				timeout="${2}"; shift 2 ;;
+			-h|--help) help_connect; return 0 ;;
+			*) win_usage_die "connect: unknown option '${arg}'" ;;
+		esac
+	done
+	win_preflight
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_ensure_running_ready "${name}" "${timeout}"
+	win_rdp_run "${name}" "/title:Windows (${name})" "${extra[@]}"
+	if [[ "${keep}" == "false" || ( "${keep}" == "auto" && "${STARTED_HERE}" == "true" ) ]]
+	then
+		cmd_stop_instance "${name}"
+	else
+		win_info "'${name}' is still running (stop it: ${PROG} -i ${name} stop)"
+	fi
+}
+
+cmd_autostart () {
+	local mode="${1:-}"
+
+	case "${mode}" in
+		-h|--help) help_simple autostart "Start with your session" "${PROG} -i tools autostart on" "${PROG} -i tools autostart off"; return 0 ;;
+		on|true) mode="true" ;;
+		off|false) mode="false" ;;
+		*) win_usage_die "autostart takes on or off" ;;
+	esac
+	win_resolve_instance
+	win_lock
+	win_iset_raw "${RESOLVED_INSTANCE}" autostart "${mode}"
+	win_apply "${RESOLVED_INSTANCE}"
+	if [[ "${mode}" == "true" ]]
+	then
+		systemctl --user enable "$(win_unit_name "${RESOLVED_INSTANCE}")" > /dev/null 2>&1
+		win_ok "'${RESOLVED_INSTANCE}' starts at login"
+	else
+		systemctl --user disable "$(win_unit_name "${RESOLVED_INSTANCE}")" > /dev/null 2>&1
+		win_ok "'${RESOLVED_INSTANCE}' starts on demand"
+	fi
+}
+
+cmd_apply () {
+	local name
+
+	case "${1:-}" in
+		-h|--help) help_simple apply "Regenerate the quadlet from settings" "${PROG} -i tools apply" "${PROG} apply --all"; return 0 ;;
+		--all)
+			win_lock
+			while IFS= read -r name
+			do
+				win_apply "${name}" && win_ok "applied '${name}'"
+			done < <(win_instances)
+			return 0
+			;;
+	esac
+	win_resolve_instance
+	win_lock
+	win_apply "${RESOLVED_INSTANCE}"
+	win_usb_sync_rules "${RESOLVED_INSTANCE}" permanent || true
+	win_ok "applied '${RESOLVED_INSTANCE}'"
+	win_is_running "${RESOLVED_INSTANCE}" && win_info "restart to pick it up: ${PROG} -i ${RESOLVED_INSTANCE} restart"
+	return 0
+}
+
+cmd_update () {
+	local name
+	local image
+	local -A pulled=()
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple update "Pull the newest dockurr images" "${PROG} update"; return 0; }
+	win_need podman "to pull images"
+	while IFS= read -r name
+	do
+		image="$(win_image "${name}")"
+		[[ -n "${pulled[${image}]:-}" ]] && continue
+		win_info "pulling ${image}"
+		podman pull "${image}" || win_die "pull failed for ${image}"
+		pulled[${image}]=1
+	done < <(win_instances)
+	(( ${#pulled[@]} > 0 )) || { image="$(win_image _probe)"; podman pull "${image}" || win_die "pull failed"; }
+	win_ok "images are current; running instances use the new image after a restart"
+}
+
+# cmd_password:
+#
+# Change the stored login. dockur only applies it at install time, so changing
+# it afterwards would just break connect: refuse unless --force, and then the
+# user is expected to change it inside Windows too.
+cmd_password () {
+	local name
+	local force="false"
+	local password=""
+	local again=""
+	local mode=""
+	local arg
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--force) force="true"; shift ;;
+			--stdin) mode="stdin"; shift ;;
+			--generate) mode="generate"; shift ;;
+			-h|--help) help_simple password "Change the stored login" "${PROG} -i tools password" "printf 'secret' | ${PROG} -i tools password --stdin --force"; return 0 ;;
+			*) win_usage_die "password: unknown option '${arg}'" ;;
+		esac
+	done
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+	if win_is_installed "${name}" && [[ "${force}" != "true" ]]
+	then
+		win_die "Windows is already installed; change the password inside Windows first, then run this with --force to update what connect uses"
+	fi
+	case "${mode}" in
+		stdin) IFS= read -r password || true ;;
+		generate) password="$(win_generate_password)" ;;
+		*)
+			win_interactive || win_usage_die "password needs a terminal, --stdin or --generate"
+			read -r -s -p "New Windows password: " password < /dev/tty; printf '\n' >&2
+			read -r -s -p "Again: " again < /dev/tty; printf '\n' >&2
+			[[ "${password}" == "${again}" ]] || win_die "passwords did not match"
+			;;
+	esac
+	valid_password "${password}" || win_usage_die "the password must be 1-64 printable characters"
+	win_store_password "${name}" "$(win_iget "${name}" username)" "${password}" || win_die "could not store the password"
+	win_ok "password updated for '${name}'"
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: configuration
+# ---------------------------------------------------------------------------
+
+# win_set_key:
+# @name: instance
+# @key: setting
+# @value: new value
+#
+# Validate and store one setting. Returns 0 if something changed.
+win_set_key () {
+	local name="${1}"
+	local key="${2}"
+	local value="${3}"
+	local current
+
+	current="$(win_iget "${name}" "${key}")"
+	case "${key}" in
+		cores)
+			valid_cores "${value}" || win_usage_die "invalid cores '${value}'"
+			(( 10#${value} <= $(win_host_cores) )) || win_usage_die "cores ${value} is more than the host's $(win_host_cores)"
+			win_iset_raw "${name}" cores "$(( 10#${value} ))"
+			;;
+		ram)
+			value="${value^^}"
+			valid_size "${value}" || win_usage_die "invalid ram '${value}' (e.g. 8G)"
+			(( 10#${value%G} >= 2 && 10#${value%G} <= $(win_max_ram_gb) )) || win_usage_die "ram must be 2G-$(win_max_ram_gb)G on this host"
+			win_iset "${name}" ram "${value}"
+			;;
+		disk)
+			value="${value^^}"
+			valid_size "${value}" || win_usage_die "invalid disk '${value}' (e.g. 128G)"
+			if [[ -n "${current}" ]] && (( 10#${value%G} < 10#${current%G} ))
+			then
+				win_usage_die "the disk can only grow (now ${current}); shrinking a Windows disk needs partition work inside the guest first and is not supported"
+			fi
+			win_iset "${name}" disk "${value}"
+			if win_is_installed "${name}" && [[ "${value}" != "${current}" ]]
+			then
+				win_info "the disk grows on the next start; extend the C: partition in Windows Disk Management afterwards"
+			fi
+			;;
+		network)
+			valid_network "${value}" || win_usage_die "network takes full, isolated or none"
+			win_iset "${name}" network "${value}"
+			;;
+		version)
+			valid_version "${value}" || win_usage_die "unknown version '${value}'"
+			win_is_installed "${name}" && win_warn "Windows is already installed; the version only matters for a fresh install (remove the disk to reinstall)"
+			win_iset "${name}" version "${value}"
+			;;
+		language|keyboard|region)
+			[[ -z "${value}" ]] || valid_locale_word "${value}" || win_usage_die "invalid ${key} '${value}'"
+			win_is_installed "${name}" && win_warn "${key} is applied at install time only"
+			win_iset "${name}" "${key}" "${value}"
+			;;
+		username)
+			valid_username "${value}" || win_usage_die "invalid username '${value}'"
+			win_is_installed "${name}" && win_warn "the account is created at install time; this only changes what connect logs in as"
+			win_iset "${name}" username "${value}"
+			local password
+			password="$(win_read_credential "${name}" PASSWORD)" && win_store_password "${name}" "${value}" "${password}"
+			;;
+		extra_args)
+			valid_extra_args "${value}" || win_usage_die "extra_args may not contain quotes, backslashes, % \$ ; or newlines"
+			win_iset "${name}" extra_args "${value}"
+			;;
+		autostart)
+			win_set_key_autostart "${name}" "${value}"
+			return
+			;;
+		image)
+			valid_image "${value}" || win_usage_die "invalid image '${value}'"
+			win_iset "${name}" image "${value}"
+			;;
+		*)
+			win_usage_die "unknown setting '${key}' (cores ram disk network version language keyboard region username extra_args autostart image)"
+			;;
+	esac
+}
+
+# win_set_key_autostart:
+win_set_key_autostart () {
+	local value="${2}"
+
+	case "${value}" in
+		on|true) value="true" ;;
+		off|false) value="false" ;;
+		*) win_usage_die "autostart takes on or off" ;;
+	esac
+	win_iset_raw "${1}" autostart "${value}"
+	if [[ "${value}" == "true" ]]
+	then
+		systemctl --user enable "$(win_unit_name "${1}")" > /dev/null 2>&1 || true
+	else
+		systemctl --user disable "$(win_unit_name "${1}")" > /dev/null 2>&1 || true
+	fi
+}
+
+# cmd_set:
+cmd_set () {
+	local key="${1:-}"
+	local value="${2-}"
+
+	[[ "${key}" == "-h" || "${key}" == "--help" ]] && { help_set; return 0; }
+	[[ -n "${key}" && $# -ge 2 ]] || win_usage_die "set needs KEY and VALUE (see: ${PROG} set --help)"
+	win_resolve_instance
+	win_lock
+	win_set_key "${RESOLVED_INSTANCE}" "${key}" "${value}"
+	win_ok "${RESOLVED_INSTANCE}: ${key} = ${value}"
+	win_apply_and_offer_restart "${RESOLVED_INSTANCE}"
+}
+
+# cmd_edit:
+#
+# fzf menu over the settings; pick one, choose or type its new value, repeat.
+cmd_edit () {
+	local name
+	local key
+	local value
+	local changed="false"
+	local -a entries
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple edit "Interactive settings menu" "${PROG} -i tools edit"; return 0; }
+	win_have_fzf || win_die "edit needs a terminal and fzf; use: ${PROG} set KEY VALUE"
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+	while :
+	do
+		entries=()
+		for key in cores ram disk network autostart version username language keyboard region extra_args
+		do
+			entries+=("${key}"$'\t'"$(win_iget "${name}" "${key}")")
+		done
+		entries+=($'(done)\tsave and apply')
+		key="$(win_pick "Settings for ${name} (ENTER to change)" "" "" "${entries[@]}")" || break
+		[[ "${key}" == "(done)" ]] && break
+		case "${key}" in
+			cores)
+				local -a opts=()
+				local c
+				for (( c = 1; c <= $(win_host_cores); c++ )); do opts+=("${c}"); done
+				value="$(win_pick "cores (host has $(win_host_cores))" "" "$(win_iget "${name}" cores)" "${opts[@]}")" || continue
+				;;
+			ram)
+				local -a opts=()
+				local r
+				for r in 2 3 4 6 8 12 16 24 32 48 64 96 128; do (( r <= $(win_max_ram_gb) )) && opts+=("${r}G"); done
+				value="$(win_pick "ram" "" "$(win_iget "${name}" ram)" "${opts[@]}")" || continue
+				;;
+			disk)
+				local -a opts=()
+				local d cur
+				cur="$(win_iget "${name}" disk)"
+				for d in 32 48 64 96 128 192 256 384 512 768 1024; do (( d >= ${cur%G} )) && opts+=("${d}G"); done
+				value="$(win_pick "disk (grow only; now ${cur})" "" "${cur}" "${opts[@]}")" || continue
+				;;
+			network)
+				value="$(win_pick 'network' network "$(win_iget "${name}" network)" full isolated none)" || continue
+				;;
+			autostart)
+				value="$(win_pick 'autostart' "" "$(win_iget "${name}" autostart)" true false)" || continue
+				;;
+			version)
+				local -a versions
+				mapfile -t versions < <(yq -r '.versions[] | [.id, .name] | @tsv' "${WIN_LIB_DIR}/versions.yaml" 2>/dev/null)
+				value="$(win_pick 'version' version "$(win_iget "${name}" version)" "${versions[@]}")" || continue
+				;;
+			*)
+				value="$(win_prompt "${key}" "$(win_iget "${name}" "${key}")")" || continue
+				;;
+		esac
+		( win_set_key "${name}" "${key}" "${value}" ) && changed="true"
+	done
+	if [[ "${changed}" == "true" ]]
+	then
+		win_apply_and_offer_restart "${name}"
+	fi
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: shares
+# ---------------------------------------------------------------------------
+
+cmd_share () {
+	local sub="${1:-list}"
+	shift || true
+
+	case "${sub}" in
+		-h|--help) help_share; return 0 ;;
+		list) cmd_share_list "$@" ;;
+		add) cmd_share_add "$@" ;;
+		remove|rm) cmd_share_remove "$@" ;;
+		*) win_usage_die "share: unknown subcommand '${sub}' (list, add, remove)" ;;
+	esac
+}
+
+cmd_share_list () {
+	local name
+	local sname spath sro
+
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	printf '%-14s %-44s %s\n' NAME HOST WINDOWS
+	printf '%-14s %-44s %s\n' "(default)" "$(win_default_share "${name}")" '\\host.lan\Data'
+	while IFS=$'\t' read -r sname spath sro
+	do
+		[[ -n "${sname}" ]] || continue
+		printf '%-14s %-44s %s%s\n' "${sname}" "${spath}" "\\\\host.lan\\Data\\${sname}" "$([[ "${sro}" == true ]] && printf '  (read-only)')"
+	done < <(win_shares "${name}")
+}
+
+cmd_share_add () {
+	local name
+	local sname=""
+	local spath=""
+	local ro="false"
+	local arg
+	local existing
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--ro|--readonly) ro="true"; shift ;;
+			-*) win_usage_die "share add: unknown option '${arg}'" ;;
+			*)
+				if [[ -z "${sname}" ]]
+				then
+					sname="${arg}"
+				elif [[ -z "${spath}" ]]
+				then
+					spath="${arg}"
+				else
+					win_usage_die "share add takes NAME PATH"
+				fi
+				shift
+				;;
+		esac
+	done
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+
+	if [[ -z "${spath}" ]]
+	then
+		if win_have_fzf
+		then
+			spath="$( (find "${HOME}" -mindepth 1 -maxdepth 2 -type d ! -path '*/.*' 2>/dev/null | sort) \
+				| win_fzf --header='Host folder to share (type to filter)' --preview='ls -la {}' )" || win_die "cancelled"
+		else
+			win_usage_die "share add needs NAME and PATH"
+		fi
+	fi
+	if [[ -z "${sname}" ]]
+	then
+		sname="$(basename -- "${spath}")"
+		sname="${sname//[^A-Za-z0-9_-]/_}"
+		win_interactive && { sname="$(win_prompt "Name inside Windows" "${sname}")" || win_die "cancelled"; }
+	fi
+	existing="$(win_shares "${name}" | cut -f1 | paste -sd ' ')"
+	spath="$(win_check_share "${name}" "${sname}" "${spath}" "${existing}")" || exit 2
+	N="${name}" SN="${sname}" SP="${spath}" SR="${ro}" \
+		win_cfg_edit '.services.windows.instances[strenv(N)].shares += [{"name": strenv(SN), "path": strenv(SP), "readonly": env(SR)}]'
+	win_ok "${name}: ${spath} -> \\\\host.lan\\Data\\${sname}$([[ "${ro}" == true ]] && printf ' (read-only)')"
+	win_apply_and_offer_restart "${name}"
+}
+
+cmd_share_remove () {
+	local name
+	local sname="${1:-}"
+
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+	if [[ -z "${sname}" ]]
+	then
+		win_have_fzf || win_usage_die "share remove needs NAME"
+		local -a entries
+		mapfile -t entries < <(win_shares "${name}" | cut -f1,2)
+		(( ${#entries[@]} > 0 )) || win_die "'${name}' has no extra shares"
+		sname="$(win_pick "Share to remove from ${name}" "" "" "${entries[@]}")" || win_die "cancelled"
+	fi
+	valid_share_name "${sname}" || win_usage_die "invalid share name '${sname}'"
+	win_shares "${name}" | cut -f1 | grep -qxF -- "${sname}" || win_die "'${name}' has no share named '${sname}'"
+	N="${name}" SN="${sname}" win_cfg_edit 'del(.services.windows.instances[strenv(N)].shares[] | select(.name == strenv(SN)))'
+	win_ok "${name}: share '${sname}' removed (the host folder is untouched)"
+	win_apply_and_offer_restart "${name}"
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: apps
+# ---------------------------------------------------------------------------
+
+cmd_app () {
+	local sub="${1:-list}"
+	shift || true
+
+	case "${sub}" in
+		-h|--help) help_app; return 0 ;;
+		list) cmd_app_list "$@" ;;
+		add) cmd_app_add "$@" ;;
+		remove|rm) cmd_app_remove "$@" ;;
+		run) cmd_app_run "$@" ;;
+		*) win_usage_die "app: unknown subcommand '${sub}' (list, run, add, remove)" ;;
+	esac
+}
+
+cmd_app_list () {
+	local app exe args
+
+	win_resolve_instance
+	printf '%-18s %s\n' NAME PROGRAM
+	while IFS=$'\t' read -r app exe args
+	do
+		[[ -n "${app}" ]] || continue
+		printf '%-18s %s %s\n' "${app}" "${exe}" "${args}"
+	done < <(win_apps "${RESOLVED_INSTANCE}")
+}
+
+cmd_app_add () {
+	local name
+	local app="${1:-}"
+	local exe="${2:-}"
+	local args=""
+
+	[[ "${3:-}" == "--args" ]] && args="${4:-}"
+	[[ -n "${app}" && -n "${exe}" ]] || win_usage_die "app add needs NAME and EXE (e.g. app add notepad 'C:\\Windows\\notepad.exe')"
+	valid_app_name "${app}" || win_usage_die "invalid app name '${app}' (lowercase, digits, - _)"
+	valid_windows_path "${exe}" || win_usage_die "invalid program '${exe}' (a full path like C:\\Program Files\\Vendor\\tool.exe, no commas)"
+	[[ -z "${args}" ]] || [[ "${args}" =~ ^[^,\"$'\n']{1,400}$ ]] || win_usage_die "--args must be at most 400 characters, with no commas, double quotes or newlines"
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+	win_apps "${name}" | cut -f1 | grep -qxF -- "${app}" && win_die "'${name}' already has an app named '${app}'"
+	N="${name}" A="${app}" E="${exe}" G="${args}" \
+		win_cfg_edit '.services.windows.instances[strenv(N)].apps += [{"name": strenv(A), "exe": strenv(E), "args": strenv(G)}]'
+	win_write_desktop_entry "${name}"
+	win_ok "${name}: app '${app}' added (launcher: $(win_app_desktop_file "${name}" "${app}"))"
+}
+
+cmd_app_remove () {
+	local name
+	local app="${1:-}"
+
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+	if [[ -z "${app}" ]]
+	then
+		win_have_fzf || win_usage_die "app remove needs NAME"
+		local -a entries
+		mapfile -t entries < <(win_apps "${name}" | cut -f1,2)
+		(( ${#entries[@]} > 0 )) || win_die "'${name}' has no apps"
+		app="$(win_pick "App to remove from ${name}" "" "" "${entries[@]}")" || win_die "cancelled"
+	fi
+	win_apps "${name}" | cut -f1 | grep -qxF -- "${app}" || win_die "'${name}' has no app named '${app}'"
+	N="${name}" A="${app}" win_cfg_edit 'del(.services.windows.instances[strenv(N)].apps[] | select(.name == strenv(A)))'
+	win_write_desktop_entry "${name}"
+	win_ok "${name}: app '${app}' removed"
+}
+
+# cmd_app_run:
+#
+# A seamless RemoteApp window. The instance stays up afterwards: apps come and
+# go, and a full Windows boot per app launch would be miserable.
+cmd_app_run () {
+	local name
+	local target="${1:-}"
+	local exe=""
+	local args=""
+	local label
+	local app e a
+	local -a rdp
+
+	win_preflight
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	if [[ -z "${target}" ]]
+	then
+		win_have_fzf || win_usage_die "app run needs NAME or EXE"
+		local -a entries
+		mapfile -t entries < <(win_apps "${name}" | cut -f1,2)
+		(( ${#entries[@]} > 0 )) || win_die "'${name}' has no apps; add one: ${PROG} -i ${name} app add NAME EXE"
+		target="$(win_pick "Run which app in ${name}?" "" "" "${entries[@]}")" || win_die "cancelled"
+	fi
+	while IFS=$'\t' read -r app e a
+	do
+		if [[ "${app}" == "${target}" ]]
+		then
+			exe="${e}"
+			args="${a}"
+		fi
+	done < <(win_apps "${name}")
+	if [[ -z "${exe}" ]]
+	then
+		valid_windows_path "${target}" || win_die "no app named '${target}', and it is not a Windows program path"
+		exe="${target}"
+	fi
+	label="${exe##*\\}"
+	label="${label%.*}"
+	label="${label//[^A-Za-z0-9_ -]/}"
+	rdp=("/app:program:${exe},name:${label:-app}$([[ -n "${args}" ]] && printf ',cmd:%s' "${args}")" "/wm-class:immutablue-windows-${name}")
+	win_ensure_running_ready "${name}" 900
+	RDP_PURPOSE="app"
+	RDP_LOG="$(mktemp)"
+	win_rdp_run "${name}" "${rdp[@]}"
+	# Windows will not start a RemoteApp into a session that already has a
+	# desktop shell. If one is signed in on the console (dockur's auto-logon
+	# on instances created before install.bat turned it off, or someone who
+	# signed in on the web console), the server "bumps" the logon and then
+	# logs the RemoteApp session straight off. FreeRDP exits without error,
+	# so recognise it from its log: the server logged the session off (with
+	# or without a "bump" warning first) and RAIL never got going - a real
+	# app session always reaches xf_rail_monitored_desktop, even if the app
+	# is closed at once. Only xfreerdp (preferred for apps) logs that marker.
+	if [[ -n "${IMMUTABLUE_WINDOWS_RDP_LOG:-}" ]]
+	then
+		cp -f -- "${RDP_LOG}" "${IMMUTABLUE_WINDOWS_RDP_LOG}" 2>/dev/null && win_info "FreeRDP log: ${IMMUTABLUE_WINDOWS_RDP_LOG}"
+	fi
+	if [[ "${RDP_CLIENT}" == xfreerdp* ]] \
+		&& grep -qE 'LOGON_MSG_BUMP_OPTIONS|ERRINFO_LOGOFF_BY_USER' "${RDP_LOG}" \
+		&& ! grep -q 'xf_rail_monitored_desktop' "${RDP_LOG}"
+	then
+		rm -f -- "${RDP_LOG}"
+		win_err "Windows refused the RemoteApp: a desktop session is signed in on its console."
+		win_err "Sign that session out once - in the web console (${PROG} -i ${name} web: Start > user > Sign out), or connect and sign out from Start."
+		win_err "To stop it coming back after reboots on an older instance, see 'RemoteApp and the console session' in the guide."
+		return 1
+	fi
+	rm -f -- "${RDP_LOG}"
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: USB
+# ---------------------------------------------------------------------------
+
+cmd_usb () {
+	local sub="${1:-list}"
+	shift || true
+
+	case "${sub}" in
+		-h|--help) help_usb; return 0 ;;
+		list|ls) cmd_usb_list "$@" ;;
+		attach|add) cmd_usb_attach "$@" ;;
+		detach|rm|remove) cmd_usb_detach "$@" ;;
+		rules) cmd_usb_rules "$@" ;;
+		*) win_usage_die "usb: unknown subcommand '${sub}' (list, attach, detach, rules)" ;;
+	esac
+}
+
+# win_usb_table:
+# @show_holders: true to add the holder column
+#
+# Tab-separated rows for fzf: port, id, label, notes.
+win_usb_table () {
+	local port
+	local notes
+
+	while IFS= read -r port
+	do
+		notes="$(win_usb_holders "${port}" | paste -sd ' ')"
+		win_usb_is_hub "${port}" && notes="${notes:+${notes} }[hub]"
+		win_usb_is_boot_input "${port}" && notes="${notes:+${notes} }[keyboard/mouse]"
+		[[ -n "$(win_usb_mounted_blocks "${port}")" ]] && notes="${notes:+${notes} }[mounted]"
+		printf '%s\t%s\t%s\t%s\n' "${port}" "$(win_usb_id_of "${port}")" "$(win_usb_label "${port}")" "${notes}"
+	done < <(win_usb_ports)
+}
+
+# win_usb_pick:
+# @header: picker header
+# @multi: true for multi-select
+#
+# Print the chosen port paths.
+win_usb_pick () {
+	local header="${1}"
+	local multi="${2}"
+	local -a args=(--header="${header}" --delimiter=$'\t' --tabstop=4 --preview="${SELF_CMD@Q} _preview usb {1}")
+	local table
+
+	table="$(win_usb_table)"
+	[[ -n "${table}" ]] || { win_err "no USB devices found"; return 1; }
+	[[ "${multi}" == "true" ]] && args+=(--multi)
+	# Pad the port and id columns so the list lines up; field 1 stays the port.
+	awk -F '\t' 'BEGIN { OFS = "\t" } { printf "%-15s\t%-10s\t%s\t%s\n", $1, $2, $3, $4 }' <<< "${table}" \
+		| win_fzf "${args[@]}" | cut -f1 | sed 's/[[:space:]]*$//'
+}
+
+cmd_usb_list () {
+	local port id label notes
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_usb; return 0; }
+	printf '%-15s %-10s %-44s %s\n' PORT ID DEVICE NOTES
+	while IFS=$'\t' read -r port id label notes
+	do
+		printf '%-15s %-10s %-44s %s\n' "${port}" "${id}" "${label:0:44}" "${notes}"
+	done < <(win_usb_table)
+}
+
+# win_usb_safety:
+# @name: instance attaching
+# @port: present port path
+# @force: true to downgrade refusals to warnings
+win_usb_safety () {
+	local name="${1}"
+	local port="${2}"
+	local force="${3}"
+	local holder
+	local other
+	local blocks
+	local inputs=0
+	local p
+
+	complain () {
+		if [[ "${force}" == "true" ]]
+		then
+			win_warn "$1 (continuing: --force)"
+		else
+			win_err "$1 (use --force to override)"
+			return 1
+		fi
+	}
+
+	if win_usb_is_hub "${port}"
+	then
+		complain "${port} is a USB hub; pass through the device plugged into it instead" || return 1
+	fi
+	blocks="$(win_usb_mounted_blocks "${port}" | paste -sd ' ')"
+	if [[ -n "${blocks}" ]]
+	then
+		complain "${port} has filesystems mounted on the host (${blocks}); unmount them first or Windows may corrupt them" || return 1
+	fi
+	if win_usb_is_boot_input "${port}"
+	then
+		while IFS= read -r p
+		do
+			win_usb_is_boot_input "${p}" && inputs=$(( inputs + 1 ))
+		done < <(win_usb_ports)
+		if (( inputs <= 1 ))
+		then
+			complain "${port} is the only USB keyboard/mouse; the host would lose it" || return 1
+		fi
+	fi
+	while IFS= read -r holder
+	do
+		other="${holder%%:*}"
+		[[ "${other}" == "${name}" ]] && continue
+		if win_is_running "${other}"
+		then
+			complain "${port} is already attached to running instance '${other}'" || return 1
+		else
+			win_warn "${port} is also configured for '${other}' (stopped); only one can hold it at a time"
+		fi
+	done < <(win_usb_holders "${port}")
+	return 0
+}
+
+# cmd_usb_attach:
+#
+# Give a USB device to the instance. Temporary (default) lasts until detach,
+# stop or reboot; --permanent also adds it to every future start.
+cmd_usb_attach () {
+	local name
+	local -a ports=()
+	local -a ids=()
+	local permanent=""
+	local force="false"
+	local note=""
+	local how=""
+	local arg
+	local match value port
+	local failed=0
+	local running
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--port) ports+=("${2:-}"); how="port"; shift 2 ;;
+			--id) ids+=("${2,,}"); how="id"; shift 2 ;;
+			--permanent|-p) permanent="true"; shift ;;
+			--temporary|-t) permanent="false"; shift ;;
+			--note) note="${2:-}"; shift 2 ;;
+			--force) force="true"; shift ;;
+			-h|--help) help_usb; return 0 ;;
+			*) win_usage_die "usb attach: unknown option '${arg}'" ;;
+		esac
+	done
+	[[ -z "${note}" ]] || [[ "${note}" =~ ^[[:print:]]{1,80}$ ]] || win_usage_die "--note must be printable, max 80 characters"
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+
+	# Interactive: pick devices, then how to match and for how long.
+	if (( ${#ports[@]} == 0 && ${#ids[@]} == 0 ))
+	then
+		win_have_fzf || win_usage_die "usb attach needs --port or --id (see: ${PROG} usb list)"
+		mapfile -t ports < <(win_usb_pick "USB devices for ${name} (TAB selects several)" "true")
+		(( ${#ports[@]} > 0 )) || win_die "nothing chosen"
+		how="$(win_pick 'Match by' "" port \
+			$'port\tthis physical socket; follows DFU/bootloader re-enumeration (use for flashing)' \
+			$'id\tthis vendor:product in any socket')" || win_die "cancelled"
+		if [[ -z "${permanent}" ]]
+		then
+			permanent="$(win_pick 'For how long?' "" false \
+				$'false\ttemporary: until detach, stop or reboot' \
+				$'true\tpermanent: every time the instance starts')" || win_die "cancelled"
+		fi
+		if [[ "${how}" == "id" ]]
+		then
+			for port in "${ports[@]}"
+			do
+				ids+=("$(win_usb_id_of "${port}")")
+			done
+			ports=()
+		fi
+	fi
+	[[ -n "${permanent}" ]] || permanent="false"
+	running="false"
+	win_is_running "${name}" && running="true"
+	if [[ "${permanent}" == "false" && "${running}" != "true" ]]
+	then
+		win_die "'${name}' is not running; start it first, or use --permanent to attach on every start"
+	fi
+
+	# Validate everything before touching anything.
+	for port in "${ports[@]}"
+	do
+		valid_usb_port "${port}" || win_usage_die "invalid port '${port}' (e.g. 3-2; see: ${PROG} usb list)"
+		if [[ -d "${WIN_SYSFS}/${port}" ]]
+		then
+			win_usb_safety "${name}" "${port}" "${force}" || exit 1
+		elif [[ "${permanent}" == "false" ]]
+		then
+			win_die "nothing is plugged into port ${port}"
+		else
+			win_warn "nothing is plugged into port ${port} right now; it will be passed through when something is"
+		fi
+	done
+	for value in "${ids[@]}"
+	do
+		valid_usb_id "${value}" || win_usage_die "invalid id '${value}' (vendor:product in hex, e.g. 046d:c52b)"
+		port="$(win_usb_port_for_id "${value}" | head -n1)"
+		if [[ -n "${port}" ]]
+		then
+			win_usb_safety "${name}" "${port}" "${force}" || exit 1
+		elif [[ "${permanent}" == "false" ]]
+		then
+			win_die "no device with id ${value} is plugged in"
+		fi
+	done
+
+	# Record, grant access, and hotplug.
+	local -a todo=()
+	for port in "${ports[@]}"; do todo+=("port"$'\t'"${port}"); done
+	for value in "${ids[@]}"; do todo+=("id"$'\t'"${value}"); done
+	for arg in "${todo[@]}"
+	do
+		match="${arg%%$'\t'*}"
+		value="${arg#*$'\t'}"
+		if [[ "${permanent}" == "true" ]]
+		then
+			if ! win_usb_permanent "${name}" | grep -qxF -- "${match}"$'\t'"${value}"
+			then
+				N="${name}" M="${match}" V="${value}" NOTE="${note}" \
+					win_cfg_edit '.services.windows.instances[strenv(N)].usb += [{"match": strenv(M), "value": strenv(V), "note": strenv(NOTE)}]'
+			fi
+		else
+			mkdir -p "$(win_run_dir "${name}")"
+			if ! win_usb_temporary "${name}" | grep -qxF -- "${match}"$'\t'"${value}"
+			then
+				printf '%s\t%s\n' "${match}" "${value}" >> "$(win_temp_usb_file "${name}")"
+			fi
+		fi
+	done
+	if [[ "${permanent}" == "true" ]]
+	then
+		win_usb_sync_rules "${name}" permanent || win_die "could not install the udev rule; nothing was attached"
+		win_apply "${name}"
+	else
+		win_usb_sync_rules "${name}" temporary || win_die "could not install the udev rule; nothing was attached"
+	fi
+
+	if [[ "${running}" == "true" ]]
+	then
+		local attached
+		attached="$(win_usb_qemu_attached "${name}")"
+		for arg in "${todo[@]}"
+		do
+			match="${arg%%$'\t'*}"
+			value="${arg#*$'\t'}"
+			if grep -qxF -- "$(win_usb_qemu_id "${match}" "${value}")" <<< "${attached}"
+			then
+				win_ok "${match} ${value} is already attached to '${name}'"
+				continue
+			fi
+			if win_usb_hotplug "${name}" "${match}" "${value}"
+			then
+				win_ok "attached ${match} ${value} to '${name}' ($([[ "${permanent}" == true ]] && printf 'permanent' || printf 'until detach, stop or reboot'))"
+			else
+				failed=1
+				[[ "${permanent}" != "true" ]] && win_usb_temp_remove "${name}" "${match}" "${value}"
+			fi
+		done
+		# A device QEMU refused must not keep its grant.
+		if (( failed )) && [[ "${permanent}" != "true" ]]
+		then
+			win_usb_sync_rules "${name}" temporary || true
+		fi
+	else
+		win_ok "'${name}' will get the device(s) on its next start"
+	fi
+	return "${failed}"
+}
+
+# cmd_usb_detach:
+#
+# Take a device back. A permanent device is unplugged from the running guest
+# but comes back next start unless --permanent removes it from the config too.
+cmd_usb_detach () {
+	local name
+	local permanent="false"
+	local match=""
+	local value=""
+	local arg
+	local was_permanent="false"
+	local was_temporary="false"
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--port) match="port"; value="${2:-}"; shift 2 ;;
+			--id) match="id"; value="${2,,}"; shift 2 ;;
+			--permanent|-p) permanent="true"; shift ;;
+			-h|--help) help_usb; return 0 ;;
+			*) win_usage_die "usb detach: unknown option '${arg}'" ;;
+		esac
+	done
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_lock
+
+	if [[ -z "${match}" ]]
+	then
+		win_have_fzf || win_usage_die "usb detach needs --port or --id"
+		local -a entries=()
+		local m v
+		while IFS=$'\t' read -r m v; do [[ -n "${m}" ]] && entries+=("${m} ${v}"$'\t'"permanent"); done < <(win_usb_permanent "${name}")
+		while IFS=$'\t' read -r m v; do [[ -n "${m}" ]] && entries+=("${m} ${v}"$'\t'"temporary"); done < <(win_usb_temporary "${name}")
+		(( ${#entries[@]} > 0 )) || win_die "'${name}' has no USB devices attached"
+		arg="$(printf '%s\n' "${entries[@]}" | win_fzf --delimiter=$'\t' --header="Detach which device from ${name}?" --preview-window=hidden)" || win_die "cancelled"
+		match="${arg%% *}"
+		value="${arg#* }"
+		value="${value%%$'\t'*}"
+		[[ "${arg}" == *$'\t'permanent ]] && win_confirm "Also remove it from '${name}' permanently?" && permanent="true"
+	fi
+	if [[ "${match}" == "port" ]]
+	then
+		valid_usb_port "${value}" || win_usage_die "invalid port '${value}'"
+	else
+		valid_usb_id "${value}" || win_usage_die "invalid id '${value}'"
+	fi
+
+	win_usb_permanent "${name}" | grep -qxF -- "${match}"$'\t'"${value}" && was_permanent="true"
+	win_usb_temporary "${name}" | grep -qxF -- "${match}"$'\t'"${value}" && was_temporary="true"
+	[[ "${was_permanent}" == "true" || "${was_temporary}" == "true" ]] || win_die "${match} ${value} is not attached to '${name}'"
+
+	if win_is_running "${name}"
+	then
+		if win_usb_qemu_attached "${name}" | grep -qxF -- "$(win_usb_qemu_id "${match}" "${value}")"
+		then
+			win_usb_unplug "${name}" "${match}" "${value}" || win_warn "QEMU did not release the device cleanly"
+		fi
+	fi
+	if [[ "${was_temporary}" == "true" ]]
+	then
+		win_usb_temp_remove "${name}" "${match}" "${value}"
+		win_usb_sync_rules "${name}" temporary || true
+	fi
+	if [[ "${was_permanent}" == "true" && "${permanent}" == "true" ]]
+	then
+		N="${name}" M="${match}" V="${value}" win_cfg_edit 'del(.services.windows.instances[strenv(N)].usb[] | select(.match == strenv(M) and .value == strenv(V)))'
+		win_usb_sync_rules "${name}" permanent || true
+		win_apply "${name}"
+		win_ok "detached ${match} ${value} from '${name}' and removed it from its configuration"
+	elif [[ "${was_permanent}" == "true" ]]
+	then
+		win_ok "detached ${match} ${value} from the running guest; it returns on the next start (use --permanent to remove it)"
+	else
+		win_ok "detached ${match} ${value} from '${name}'"
+	fi
+}
+
+cmd_usb_rules () {
+	local name
+	local file
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_usb; return 0; }
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	if [[ "${1:-}" == "--sync" ]]
+	then
+		win_lock
+		win_usb_sync_rules "${name}" permanent && win_usb_sync_rules "${name}" temporary && win_ok "rules in sync"
+		return
+	fi
+	for file in "$(win_rule_file "${name}" "${WIN_UDEV_ETC}")" "$(win_rule_file "${name}" "${WIN_UDEV_RUN}")"
+	do
+		if [[ -f "${file}" ]]
+		then
+			printf '%s# %s%s\n' "${C_BOLD}" "${file}" "${C_RESET}"
+			cat -- "${file}"
+			printf '\n'
+		else
+			printf '# %s (none)\n\n' "${file}"
+		fi
+	done
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: doctor
+# ---------------------------------------------------------------------------
+
+# cmd_doctor:
+#
+# Check everything that has gone wrong for someone at least once.
+cmd_doctor () {
+	local fails=0
+	local warns=0
+	local name
+	local client
+	local rendered
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple doctor "Check the host and every instance" "${PROG} doctor"; return 0; }
+
+	d_ok () { printf '  %sOK%s    %s\n' "${C_GREEN}" "${C_RESET}" "$*"; }
+	d_warn () { printf '  %sWARN%s  %s\n' "${C_YELLOW}" "${C_RESET}" "$*"; warns=$(( warns + 1 )); }
+	d_fail () { printf '  %sFAIL%s  %s\n' "${C_RED}" "${C_RESET}" "$*"; fails=$(( fails + 1 )); }
+
+	printf '%sHost%s\n' "${C_BOLD}" "${C_RESET}"
+	[[ "$(uname -s)" == "Linux" ]] && d_ok "Linux kernel" || d_fail "not Linux: no KVM (Windows VMs are unsupported on this backend)"
+	case "${WIN_ARCH}" in
+		x86_64|amd64) d_ok "x86_64: dockurr/windows" ;;
+		aarch64|arm64) d_warn "aarch64: dockurr/windows-arm (Windows 10/11 ARM only; less tested)" ;;
+		*) d_fail "unsupported architecture ${WIN_ARCH}" ;;
+	esac
+	if [[ -e /dev/kvm ]]
+	then
+		[[ -r /dev/kvm && -w /dev/kvm ]] && d_ok "/dev/kvm usable" || d_fail "/dev/kvm exists but you cannot open it (join the kvm group, then log in again)"
+	else
+		d_fail "/dev/kvm missing: enable VT-x/AMD-V in firmware"
+	fi
+	[[ -e /dev/net/tun ]] && d_ok "/dev/net/tun present" || d_fail "/dev/net/tun missing (modprobe tun)"
+	command -v podman > /dev/null 2>&1 && d_ok "podman $(podman --version 2>/dev/null | awk '{print $3}')" || d_fail "podman not installed"
+	if grep -q "^$(id -un):" /etc/subuid 2>/dev/null
+	then
+		d_ok "subuid range for $(id -un)"
+	else
+		d_fail "no /etc/subuid entry for $(id -un); rootless podman cannot start containers"
+	fi
+	[[ -x /usr/libexec/podman/quadlet || -x /usr/lib/podman/quadlet ]] && d_ok "quadlet generator" || d_fail "podman quadlet generator not found"
+	command -v yq > /dev/null 2>&1 && d_ok "yq" || d_fail "yq not installed"
+	command -v socat > /dev/null 2>&1 && d_ok "socat (USB hotplug)" || d_warn "socat missing: temporary USB attach will not work"
+	command -v fzf > /dev/null 2>&1 && d_ok "fzf (wizards)" || d_warn "fzf missing: pass every value as a flag"
+	if client="$(win_freerdp)"
+	then
+		d_ok "FreeRDP 3: ${client}"
+	else
+		d_warn "FreeRDP 3 not found: connect/app need it (package: freerdp)"
+	fi
+	command -v sudo > /dev/null 2>&1 && d_ok "sudo (udev rules for USB)" || d_warn "sudo missing: USB passthrough cannot install udev rules"
+	if [[ -f "${WIN_CONFIG}" ]] && ! yq '.' "${WIN_CONFIG}" > /dev/null 2>&1
+	then
+		d_fail "${WIN_CONFIG} is not valid YAML"
+	fi
+
+	while IFS= read -r name
+	do
+		printf '\n%sInstance %s%s (%s)\n' "${C_BOLD}" "${name}" "${C_RESET}" "$(win_state "${name}")"
+		if rendered="$( (win_render_quadlet "${name}") 2>&1)"
+		then
+			if [[ ! -f "$(win_quadlet_path "${name}")" ]]
+			then
+				d_fail "quadlet missing; run: ${PROG} -i ${name} apply"
+			elif [[ "$(cat -- "$(win_quadlet_path "${name}")")" != "${rendered}" ]]
+			then
+				d_warn "quadlet differs from settings (edited by hand, or settings changed); run: ${PROG} -i ${name} apply"
+			else
+				d_ok "quadlet matches settings"
+			fi
+		else
+			d_fail "settings invalid: ${rendered##*error: }"
+		fi
+		podman secret inspect "$(win_secret_name "${name}")" > /dev/null 2>&1 && d_ok "password secret" || d_fail "podman secret missing; run: ${PROG} -i ${name} password --force"
+		[[ -f "$(win_cred_file "${name}")" ]] && d_ok "RDP credentials file" || d_warn "no credentials file; connect cannot log in"
+		local port kind
+		for kind in web rdp
+		do
+			port="$(win_iget "${name}" "ports.${kind}")"
+			if ! win_is_running "${name}" && win_port_listening "${port}"
+			then
+				d_fail "${kind} port ${port} is in use by something else; the instance cannot start"
+			fi
+		done
+		local free
+		free="$(win_free_gb "$(win_storage_dir "${name}")")"
+		[[ -n "${free}" ]] && (( free < 10 )) && d_warn "only ${free}G free for the disk image"
+		if [[ -n "$(win_usb_permanent "${name}")" ]]
+		then
+			if [[ -f "$(win_rule_file "${name}" "${WIN_UDEV_ETC}")" ]] && cmp -s <(win_usb_render_rules "${name}" permanent) "$(win_rule_file "${name}" "${WIN_UDEV_ETC}")"
+			then
+				d_ok "udev rules match permanent USB devices"
+			else
+				d_fail "udev rules out of date; run: ${PROG} -i ${name} usb rules --sync"
+			fi
+		fi
+		if [[ "$(win_iget "${name}" network)" == "isolated" ]] && win_is_running "${name}"
+		then
+			win_isolation_rule_present "$(win_container_name "${name}")" && d_ok "network isolation enforced" || d_fail "network=isolated but the firewall rule is missing"
+		fi
+	done < <(win_instances)
+
+	printf '\n%d failure(s), %d warning(s)\n' "${fails}" "${warns}"
+	(( fails == 0 ))
+}
+
+
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+
+show_help () {
+	sed -n '2,/^# Exit codes:/p' "${SELF}" | sed '$d' | sed 's/^# \{0,1\}//'
+	printf 'Exit codes: 0 success, 1 failure, 2 usage error\n'
+}
+
+show_license () {
+	cat <<EOF
+${PROG} ${VERSION}
+Copyright (C) Zach Podbielniak
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+EOF
+}
+
+# help_simple:
+# @cmd: command name
+# @summary: one line
+# @...: examples
+help_simple () {
+	local cmd="${1}"
+	local summary="${2}"
+	shift 2
+	local example
+
+	printf 'Usage: %s [-i NAME] %s\n\n%s\n\nExamples:\n' "${PROG}" "${cmd}" "${summary}"
+	for example in "$@"
+	do
+		printf '  %s\n' "${example}"
+	done
+}
+
+help_create () {
+	cat <<EOF
+Usage: ${PROG} create [options]
+
+Set up a new Windows instance. With a terminal and fzf, every value you do not
+pass is asked for (with previews); without one, --name is required and the
+rest fall back to .services.windows.defaults.
+
+Options:
+  --name NAME             Instance name: lowercase letter, then [a-z0-9-]
+  --version ID            Windows version id (11, 11l, 10, 10l, 2022, ...) or
+                          an https:// ISO URL. List: ${WIN_LIB_DIR}/versions.yaml
+  --cores N               CPU cores (1 .. host cores)
+  --ram SIZE              Memory, e.g. 8G (2G .. host memory - 2G)
+  --disk SIZE             Virtual disk, e.g. 64G (sparse; can grow later)
+  --disk-format FMT       raw (default) or qcow2
+  --network MODE          full | isolated | none
+  --user NAME             Windows account name
+  --password-stdin        Read the password from stdin
+  --generate-password     Generate one (stored for connect)
+  --language NAME         Display language (English, German, ...)
+  --region CODE           Region, e.g. en-US (default: from \$LANG)
+  --keyboard CODE         Keyboard layout, e.g. en-US
+  --share NAME=PATH[:ro]  Extra shared folder (repeatable)
+  --usb-port PORT         Permanent USB device by port (repeatable)
+  --usb-id VID:PID        Permanent USB device by id (repeatable)
+  --autostart | --no-autostart
+  --no-start              Create only; do not start the install
+  -y, --yes               Take defaults for everything not given
+
+Examples:
+  ${PROG} create
+  ${PROG} create --name tools --yes
+  ${PROG} create --name flasher --version 11l --cores 2 --ram 4G --disk 40G \\
+      --network isolated --usb-port 3-2 --generate-password --yes
+  printf '%s' 'S3cret!' | ${PROG} create --name legacy --version 10l --password-stdin --yes
+EOF
+}
+
+help_connect () {
+	cat <<EOF
+Usage: ${PROG} [-i NAME] connect [options]
+
+Open the full Windows desktop over RDP (FreeRDP 3). Starts the instance if it
+is stopped and waits until Windows accepts RDP. If connect started it, it is
+stopped again when the window closes.
+
+Options:
+  -k, --keep-alive   Leave the instance running afterwards
+  --stop             Stop it afterwards even if it was already running
+  -f, --fullscreen   Fullscreen with a drop-down bar
+  --scale N          100, 140 or 180 (HiDPI)
+  --timeout SECONDS  How long to wait for Windows (default 900)
+
+Examples:
+  ${PROG} connect
+  ${PROG} -i tools connect --keep-alive --scale 140
+EOF
+}
+
+help_set () {
+	cat <<EOF
+Usage: ${PROG} [-i NAME] set KEY VALUE
+
+Keys:
+  cores N          CPU cores
+  ram SIZE         Memory (e.g. 8G)
+  disk SIZE        Grow the virtual disk (never shrinks)
+  network MODE     full | isolated | none
+  autostart on|off Start with your session
+  version ID       Only for a fresh install
+  username NAME    What connect logs in as
+  language NAME    Install-time only
+  keyboard CODE    Install-time only
+  region CODE      Install-time only
+  extra_args ARGS  Extra QEMU arguments appended to dockur's
+  image REF        Container image (default dockurr/windows)
+
+Changes are applied immediately; a running instance is restarted if you agree.
+
+Examples:
+  ${PROG} -i tools set cores 6
+  ${PROG} -i tools set ram 12G
+  ${PROG} -i flasher set network isolated
+  ${PROG} -i tools set disk 128G
+EOF
+}
+
+help_share () {
+	cat <<EOF
+Usage: ${PROG} [-i NAME] share list
+       ${PROG} [-i NAME] share add [NAME] [PATH] [--ro]
+       ${PROG} [-i NAME] share remove [NAME]
+
+Every instance shares ~/Windows/<instance> as \\\\host.lan\\Data (also on the
+Windows desktop as "Shared"). Each extra share appears inside it, as
+\\\\host.lan\\Data\\NAME. --ro makes a share read-only for Windows. Without
+PATH or NAME, fzf asks. Takes effect after a restart (you will be offered one).
+
+Examples:
+  ${PROG} -i tools share add projects ~/Projects
+  ${PROG} -i tools share add firmware ~/Downloads/firmware --ro
+  ${PROG} -i tools share remove projects
+EOF
+}
+
+help_app () {
+	cat <<EOF
+Usage: ${PROG} [-i NAME] app list
+       ${PROG} [-i NAME] app run NAME|EXE
+       ${PROG} [-i NAME] app add NAME EXE [--args ARGS]
+       ${PROG} [-i NAME] app remove [NAME]
+
+Run a single Windows program as its own window (RDP RemoteApp), without the
+Windows desktop around it. 'add' saves it and creates a launcher in your
+application menu. The instance keeps running after the app closes.
+
+Examples:
+  ${PROG} -i tools app add notepad 'C:\\Windows\\notepad.exe'
+  ${PROG} -i tools app add ghub 'C:\\Program Files\\LGHUB\\lghub.exe'
+  ${PROG} -i tools app run notepad
+  ${PROG} -i tools app run 'C:\\Windows\\System32\\mspaint.exe'
+EOF
+}
+
+help_usb () {
+	cat <<EOF
+Usage: ${PROG} usb list
+       ${PROG} [-i NAME] usb attach [--port PORT | --id VID:PID] [--permanent] [--note TEXT] [--force]
+       ${PROG} [-i NAME] usb detach [--port PORT | --id VID:PID] [--permanent]
+       ${PROG} [-i NAME] usb rules [--sync]
+
+Pass a USB device from the host to Windows. Without --port/--id an fzf picker
+lists the devices with details and warnings.
+
+  --port 3-2       Match the physical socket (see 'usb list'). Whatever is
+                   plugged in there goes to Windows, including the device
+                   after a firmware updater reboots it into DFU/bootloader mode
+                   with a different product id. Use this for flashing.
+  --id 046d:c52b   Match vendor:product, in whichever socket it is plugged.
+  --permanent      Attach on every start (also attaches now if running).
+                   Default is temporary: until detach, stop or reboot.
+  --force          Attach even a hub, a mounted disk, the only keyboard/mouse,
+                   or a device a running instance holds.
+
+The host loses the device while Windows has it. A udev rule (written with sudo
+to /etc/udev/rules.d, or /run/udev/rules.d for temporary) gives you ownership
+of its /dev/bus/usb node so rootless podman can open it.
+
+Examples:
+  ${PROG} usb list
+  ${PROG} -i flasher usb attach --port 3-2
+  ${PROG} -i tools usb attach --id 046d:c52b --permanent --note "G Pro receiver"
+  ${PROG} -i flasher usb detach --port 3-2
+  ${PROG} -i tools usb detach --id 046d:c52b --permanent
+EOF
+}
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+main () {
+	local cmd=""
+
+	while [[ $# -gt 0 ]]
+	do
+		case "${1}" in
+			-i|--instance)
+				[[ -n "${2:-}" ]] || win_usage_die "${1} needs a name"
+				OPT_INSTANCE="${2}"
+				shift 2
+				;;
+			--instance=*)
+				OPT_INSTANCE="${1#*=}"
+				shift
+				;;
+			-y|--yes)
+				OPT_YES="true"
+				shift
+				;;
+			--no-fzf)
+				OPT_NO_FZF="true"
+				shift
+				;;
+			-h|--help)
+				show_help
+				exit 0
+				;;
+			--license)
+				show_license
+				exit 0
+				;;
+			--version)
+				printf '%s %s\n' "${PROG}" "${VERSION}"
+				exit 0
+				;;
+			-*)
+				win_usage_die "unknown option '${1}'"
+				;;
+			*)
+				cmd="${1}"
+				shift
+				break
+				;;
+		esac
+	done
+
+	# Global flags may also follow the command (immutablue-windows connect -i x).
+	local -a rest=()
+	while [[ $# -gt 0 ]]
+	do
+		case "${1}" in
+			-i|--instance)
+				OPT_INSTANCE="${2:-}"
+				shift 2 || shift
+				;;
+			-y|--yes)
+				OPT_YES="true"
+				shift
+				;;
+			--no-fzf)
+				OPT_NO_FZF="true"
+				shift
+				;;
+			*)
+				rest+=("${1}")
+				shift
+				;;
+		esac
+	done
+	set -- "${rest[@]}"
+
+	case "${cmd}" in
+		"") show_help; exit 2 ;;
+		create|new) cmd_create "$@" ;;
+		list|ls) cmd_list "$@" ;;
+		info|show) cmd_info "$@" ;;
+		default) cmd_default "$@" ;;
+		clone|copy) cmd_clone "$@" ;;
+		rename|mv) cmd_rename "$@" ;;
+		remove|rm|delete) cmd_remove "$@" ;;
+		start|up) cmd_start "$@" ;;
+		stop|down) cmd_stop "$@" ;;
+		restart) cmd_restart "$@" ;;
+		status) cmd_status "$@" ;;
+		logs|log) cmd_logs "$@" ;;
+		web|console) cmd_web "$@" ;;
+		connect|rdp|desktop) cmd_connect "$@" ;;
+		autostart) cmd_autostart "$@" ;;
+		apply) cmd_apply "$@" ;;
+		update|pull) cmd_update "$@" ;;
+		doctor) cmd_doctor "$@" ;;
+		set) cmd_set "$@" ;;
+		edit) cmd_edit "$@" ;;
+		password) cmd_password "$@" ;;
+		share|shares) cmd_share "$@" ;;
+		app|apps) cmd_app "$@" ;;
+		usb) cmd_usb "$@" ;;
+		help) show_help ;;
+		_isolate) cmd__isolate "$@" ;;
+		_stopped) cmd__stopped "$@" ;;
+		_preview) cmd__preview "$@" ;;
+		_render) win_render_quadlet "${1:?}" ;;
+		*) win_usage_die "unknown command '${cmd}'" ;;
+	esac
+}
+
+main "$@"

@@ -75,3 +75,53 @@ services:
     # If tailscale fails, or is not used this is 
     # ignored.
     tailscale_mode: true
+
+  # Windows VMs (immutablue-windows). Instances themselves are written to
+  # ~/.config/immutablue/settings.yaml by `immutablue-windows create` and the
+  # other commands; edit them there with the CLI (`set`, `share`, `usb`, `app`)
+  # rather than by hand, then `immutablue-windows apply`.
+  windows:
+    # Instance used when -i/--instance is omitted.
+    default: ""
+    # Values `create` starts from (each can still be changed in the wizard).
+    defaults:
+      version: "11"         # dockur VERSION id; see /usr/libexec/immutablue/windows/versions.yaml
+      cores: 4              # capped at the host's core count
+      ram: 8G               # capped at host memory minus 2G
+      disk: 64G             # sparse virtual disk; can grow later, never shrink
+      disk_format: raw      # raw | qcow2
+      network: full         # full | isolated (host only) | none (no NIC)
+      autostart: false      # start the instance with the user session
+      username: ""          # empty: your login name
+      language: ""          # empty: English; e.g. German, French
+      region: ""            # empty: from $LANG, e.g. en-US
+      keyboard: ""          # empty: same as region
+      rdp_client: ""        # force a FreeRDP binary, e.g. sdl-freerdp3
+    # One entry per instance, keyed by name:
+    # instances:
+    #   tools:
+    #     version: "11"
+    #     cores: 4
+    #     ram: 8G
+    #     disk: 64G
+    #     disk_format: raw
+    #     network: full
+    #     username: zach
+    #     language: ""
+    #     keyboard: en-US
+    #     region: en-US
+    #     autostart: false
+    #     ports: {web: 8006, rdp: 3389}   # allocated once, kept stable
+    #     usb:                            # permanent passthrough
+    #       - {match: port, value: "3-2", note: "flashing socket"}
+    #       - {match: id, value: "046d:c52b", note: ""}
+    #     shares:                         # \\host.lan\Data\<name> in Windows
+    #       - {name: projects, path: /var/home/zach/Projects, readonly: false}
+    #     apps:                           # RemoteApp launchers
+    #       - {name: notepad, exe: 'C:\Windows\notepad.exe', args: ""}
+    #     rdp_args: []                    # extra FreeRDP arguments, one per item
+    #     extra_args: ""                  # extra QEMU arguments
+    #     image: ""                       # override docker.io/dockurr/windows
+    #     pci: []                         # reserved: PCI/VFIO passthrough (future)
+    #     rootful: false                  # reserved: rootful mode for PCI (future)
+    instances: {}

@@ -164,7 +164,7 @@ This skill is always installed at `/usr/share/immutablue/skills/immutablue/`. If
 - [`references/reporting.md`](references/reporting.md) — filing an Immutablue bug that can actually be acted on
 - [`references/recipes.md`](references/recipes.md) — every `immutablue` recipe, by justfile, including the variant ones
 - [`references/automation.md`](references/automation.md) — scheduled and event hooks, the update hooks, the bash header, `immutablue-settings`, profile.d, first-boot
-- [`references/hardware.md`](references/hardware.md) — libvirt, video acceleration, suspend, hardware overrides, print-to-cmacs, NVIDIA driver selection on cyan, variant hardware recipes
+- [`references/hardware.md`](references/hardware.md) — libvirt, Windows VMs with USB passthrough (immutablue-windows), video acceleration, suspend, hardware overrides, print-to-cmacs, NVIDIA driver selection on cyan, variant hardware recipes
 - [`references/crash-capture.md`](references/crash-capture.md) — the *kernel* crash policy: panics, watchdog, netconsole; distinct from coredump analysis
 
 ## Critical rules
@@ -328,6 +328,7 @@ with the detail.
 | "Repeat this prompt every N minutes" / "keep going until the tests pass" | `/loop`, `/goal`, `ai loop` — [`references/automation.md`](references/automation.md) |
 | "Run this every day / at boot / before updates" | `/etc/immutablue/scripts/…` — [`references/automation.md`](references/automation.md) |
 | "Enable VMs" | `immutablue enable_libvirt` — [`references/hardware.md`](references/hardware.md) |
+| "Run Windows" / "flash firmware with a Windows-only tool" / "pass a USB device to Windows" | `immutablue-windows create`, `usb attach --port` — [`references/hardware.md`](references/hardware.md) |
 | "Video is stuttering / battery dies in the browser" | VA-API check — [`references/hardware.md`](references/hardware.md) |
 | "Machine hard-locks / reboots by itself" | [`references/crash-capture.md`](references/crash-capture.md) |
 | "Re-run first-boot setup" | `immutablue initial_setup` — [`references/automation.md`](references/automation.md) |

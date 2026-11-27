@@ -361,6 +361,10 @@ immutablue:
     all:
     - {name: firewall-applet, pacman: firewalld, freebsd: null}
     - {name: firewall-config, pacman: firewalld, freebsd: null}
+    # RDP client for immutablue-windows (connect, RemoteApp). FreeRDP 3 is
+    # required: it reads arguments from stdin, which keeps the guest password
+    # out of /proc/<pid>/cmdline. No Windows VMs on FreeBSD (no KVM).
+    - {name: freerdp, freebsd: null}
     - {name: ibus-speech-to-text, pacman: null, freebsd: null}
     # Media/volume/brightness control helpers.
     #

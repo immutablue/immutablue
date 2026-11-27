@@ -24,6 +24,30 @@ after enabling is expected. Two failure modes have their own fix:
 `immutablue-libvirt-manager [-s] [--dry-run] enable|disable|status` is what the
 recipes call.
 
+## Windows VMs (immutablue-windows)
+
+For hardware that can only be configured or flashed from a Windows tool, and for Windows-only apps. Each named instance is a rootless `dockurr/windows` container run as the user quadlet `immutablue-windows-<name>.service`; no libvirt involved. Settings live under `.services.windows` in `~/.config/immutablue/settings.yaml`, written by the CLI. Full guide: `/usr/immutablue/docs/content/user-guide/windows.org`.
+
+```bash
+immutablue-windows create                               # fzf wizard (or flags + --yes)
+immutablue-windows list                                 # state, resources, ports, USB
+immutablue-windows -i NAME connect                      # RDP desktop
+immutablue-windows -i NAME set cores 6 | ram 12G | disk 128G | network isolated
+immutablue-windows usb list                             # port paths and ids
+immutablue-windows -i NAME usb attach --port 3-2        # temporary, by socket
+immutablue-windows -i NAME usb attach --id 046d:c52b --permanent
+immutablue-windows -i NAME share add projects ~/Projects [--ro]
+immutablue-windows -i NAME app add NAME 'C:\Path\tool.exe'   # RemoteApp launcher
+immutablue-windows doctor
+```
+
+- Match by **port** for firmware flashing: the device re-enumerates into DFU/bootloader mode with a new PID, and a port match keeps it in the guest.
+- USB access is a udev rule (`/etc/udev/rules.d/70-immutablue-windows-<name>.rules` permanent, `/run/udev/rules.d/` temporary) that makes the user own the usbfs node; that is the only sudo. Temporary devices are hot-plugged through the QEMU monitor at `$XDG_RUNTIME_DIR/immutablue-windows/<name>/monitor.sock`.
+- `network: isolated` blocks the guest's outbound connections (iptables rule installed by the unit's `ExecStartPost`, fail-closed); `none` removes the NIC (console only, no RDP).
+- RemoteApp (`app run`) fails while a desktop session is signed in on the VM console (exit 1, "Windows refused the RemoteApp"): sign it out from the web console. New installs turn dockur's auto-logon off in `install.bat`; older ones need `AutoAdminLogon=0` set once in Windows.
+- Readiness is two-stage: an RDP X.224 probe, then FreeRDP `/sec:nla /auth-only` (dockur disables NLA, so plain auth-only checks nothing). `IMMUTABLUE_WINDOWS_RDP_LOG=FILE` keeps FreeRDP's log from `app run`.
+- Not available on freebsd-be (no KVM). PCI/VFIO passthrough is not implemented; use libvirt for that.
+
 ## Hardware video acceleration
 
 GUI variants ship the RPM Fusion *freeworld* Mesa VA-API/VDPAU drivers, so AMD and

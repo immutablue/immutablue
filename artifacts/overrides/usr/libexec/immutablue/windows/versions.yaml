@@ -1,0 +1,100 @@
+# Windows versions offered by `immutablue-windows create`.
+#
+# `id` is the dockurr/windows VERSION value; `aliases` are other spellings
+# dockur accepts. `size` is the approximate download, `min_disk` the smallest
+# virtual disk the wizard offers. Evaluation editions need no product key and
+# run fully for 90 days (Server: 180), after which they nag and reboot hourly;
+# Pro editions run unactivated with a watermark. Source: dockur/windows README
+# and src/define.sh.
+#
+# ARM64 hosts (dockurr/windows-arm) only support the 11 and 10 entries.
+versions:
+  - id: "11"
+    name: Windows 11 Pro
+    aliases: [11p, win11, pro11]
+    size: 7.9G
+    min_disk: 64G
+    notes: The default. Full Windows 11; runs unactivated with a watermark. Best compatibility with current vendor tools.
+  - id: 11l
+    name: Windows 11 LTSC (evaluation)
+    aliases: [11ltsc, ltsc11]
+    size: 4.7G
+    min_disk: 48G
+    notes: Long-Term Servicing Channel. No Store, no bundled apps, far fewer updates. The leanest Windows 11, ideal for a hardware-config or flashing box.
+  - id: 11e
+    name: Windows 11 Enterprise (evaluation)
+    size: 6.6G
+    min_disk: 64G
+    notes: Enterprise features (BitLocker, AppLocker, Hyper-V). 90-day evaluation.
+  - id: 11i
+    name: Windows 11 IoT Enterprise (evaluation)
+    aliases: [11iot, iot11]
+    size: 4.7G
+    min_disk: 48G
+    notes: IoT Enterprise LTSC. Like LTSC, with relaxed hardware requirements.
+  - id: "10"
+    name: Windows 10 Pro
+    size: 5.7G
+    min_disk: 48G
+    notes: For tools that never got Windows 11 support. Windows 10 is out of mainstream support; keep it on isolated networking.
+  - id: 10l
+    name: Windows 10 LTSC (evaluation)
+    aliases: [10ltsc, ltsc10]
+    size: 4.6G
+    min_disk: 40G
+    notes: Windows 10 Enterprise LTSC 2021. Small, stable, supported for longer than Windows 10 Pro.
+  - id: 10e
+    name: Windows 10 Enterprise (evaluation)
+    size: 5.2G
+    min_disk: 48G
+    notes: Windows 10 Enterprise. 90-day evaluation.
+  - id: 8e
+    name: Windows 8.1 Enterprise (evaluation)
+    size: 3.7G
+    min_disk: 32G
+    notes: Unsupported by Microsoft. Only for tools that require it; use isolated networking.
+  - id: 7u
+    name: Windows 7 Ultimate
+    size: 3.1G
+    min_disk: 32G
+    notes: Unsupported by Microsoft and unpatched. For legacy device software only; use isolated or none networking.
+  - id: vu
+    name: Windows Vista Ultimate
+    size: 3.0G
+    min_disk: 24G
+    notes: Legacy. Use isolated or none networking.
+  - id: xp
+    name: Windows XP Professional (x86)
+    size: 0.6G
+    min_disk: 16G
+    notes: Legacy 32-bit. For ancient programmers and serial tools. Use isolated or none networking.
+  - id: "2025"
+    name: Windows Server 2025 (evaluation)
+    size: 7.6G
+    min_disk: 64G
+    notes: 180-day evaluation. Add EDITION=core via extra settings for Server Core.
+  - id: "2022"
+    name: Windows Server 2022 (evaluation)
+    size: 6.0G
+    min_disk: 48G
+    notes: 180-day evaluation.
+  - id: "2019"
+    name: Windows Server 2019 (evaluation)
+    size: 5.3G
+    min_disk: 48G
+    notes: 180-day evaluation.
+  - id: "2016"
+    name: Windows Server 2016 (evaluation)
+    size: 6.5G
+    min_disk: 48G
+    notes: 180-day evaluation.
+  - id: tiny11
+    name: Tiny11
+    size: 5.3G
+    min_disk: 32G
+    notes: Community-trimmed Windows 11 (not from Microsoft). Small and fast; some components removed.
+  - id: tiny10
+    name: Tiny10
+    size: 3.6G
+    min_disk: 32G
+    notes: Community-trimmed Windows 10 (not from Microsoft).

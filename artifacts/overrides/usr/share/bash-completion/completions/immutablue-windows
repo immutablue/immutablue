@@ -1,0 +1,148 @@
+# bash completion for immutablue-windows
+#
+# Completes commands, subcommands and flags, instance names (read from the
+# user's settings with yq), USB port paths and ids (from sysfs), share and app
+# names. Nothing runs at source time; bash-completion loads this on first TAB.
+
+_immutablue_windows_cfg="${IMMUTABLUE_WINDOWS_CONFIG:-${HOME}/.config/immutablue/settings.yaml}"
+
+# Instance names.
+_immutablue_windows_instances() {
+    [[ -f "${_immutablue_windows_cfg}" ]] || return 0
+    yq -r '(.services.windows.instances // {}) | keys | .[]' "${_immutablue_windows_cfg}" 2>/dev/null
+}
+
+# Names of a list (shares, apps) of the selected instance.
+_immutablue_windows_names() {
+    local instance="${1}" list="${2}"
+    [[ -f "${_immutablue_windows_cfg}" ]] || return 0
+    if [[ -z "${instance}" ]]
+    then
+        instance="$(yq -r '.services.windows.default // ""' "${_immutablue_windows_cfg}" 2>/dev/null)"
+    fi
+    [[ -n "${instance}" ]] || return 0
+    N="${instance}" L="${list}" yq -r '(.services.windows.instances[strenv(N)][strenv(L)] // [])[] | .name' \
+        "${_immutablue_windows_cfg}" 2>/dev/null
+}
+
+# USB port paths and vendor:product ids currently plugged in.
+_immutablue_windows_usb() {
+    local kind="${1}" dev base
+    for dev in /sys/bus/usb/devices/*
+    do
+        base="${dev##*/}"
+        [[ "${base}" =~ ^[0-9]+-[0-9.]+$ && -r "${dev}/idVendor" ]] || continue
+        if [[ "${kind}" == "port" ]]
+        then
+            printf '%s\n' "${base}"
+        else
+            printf '%s:%s\n' "$(<"${dev}/idVendor")" "$(<"${dev}/idProduct")"
+        fi
+    done
+}
+
+_immutablue_windows() {
+    local cur prev cmd="" sub="" instance="" i word
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    # Find the command, subcommand and -i value typed so far.
+    for (( i = 1; i < COMP_CWORD; i++ ))
+    do
+        word="${COMP_WORDS[i]}"
+        case "${word}" in
+            -i|--instance) instance="${COMP_WORDS[i+1]:-}"; (( i++ )) ;;
+            -*) ;;
+            *)
+                if [[ -z "${cmd}" ]]; then cmd="${word}"
+                elif [[ -z "${sub}" ]]; then sub="${word}"
+                fi
+                ;;
+        esac
+    done
+
+    case "${prev}" in
+        -i|--instance)
+            mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_instances)" -- "${cur}")
+            return 0
+            ;;
+        --port|--usb-port)
+            mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_usb port)" -- "${cur}")
+            return 0
+            ;;
+        --id|--usb-id)
+            mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_usb id)" -- "${cur}")
+            return 0
+            ;;
+        --network)
+            mapfile -t COMPREPLY < <(compgen -W "full isolated none" -- "${cur}")
+            return 0
+            ;;
+        --version)
+            mapfile -t COMPREPLY < <(compgen -W "$(yq -r '.versions[].id' /usr/libexec/immutablue/windows/versions.yaml 2>/dev/null)" -- "${cur}")
+            return 0
+            ;;
+        --disk-format)
+            mapfile -t COMPREPLY < <(compgen -W "raw qcow2" -- "${cur}")
+            return 0
+            ;;
+    esac
+
+    if [[ -z "${cmd}" ]]
+    then
+        mapfile -t COMPREPLY < <(compgen -W "create list info default clone rename remove start stop restart status logs web connect autostart apply update doctor set edit password share app usb help -i --instance -y --yes --no-fzf -h --help --license" -- "${cur}")
+        return 0
+    fi
+
+    case "${cmd}" in
+        create)
+            mapfile -t COMPREPLY < <(compgen -W "--name --version --cores --ram --disk --disk-format --network --user --password-stdin --generate-password --language --region --keyboard --share --usb-port --usb-id --autostart --no-autostart --no-start --yes --help" -- "${cur}")
+            ;;
+        default|clone|rename)
+            mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_instances)" -- "${cur}")
+            ;;
+        remove) mapfile -t COMPREPLY < <(compgen -W "--keep-disk --yes --help" -- "${cur}") ;;
+        connect) mapfile -t COMPREPLY < <(compgen -W "--keep-alive --stop --fullscreen --scale --timeout --help" -- "${cur}") ;;
+        logs) mapfile -t COMPREPLY < <(compgen -W "-f --follow" -- "${cur}") ;;
+        autostart) mapfile -t COMPREPLY < <(compgen -W "on off" -- "${cur}") ;;
+        apply) mapfile -t COMPREPLY < <(compgen -W "--all" -- "${cur}") ;;
+        password) mapfile -t COMPREPLY < <(compgen -W "--stdin --generate --force" -- "${cur}") ;;
+        set)
+            if [[ -z "${sub}" ]]
+            then
+                mapfile -t COMPREPLY < <(compgen -W "cores ram disk network autostart version username language keyboard region extra_args image" -- "${cur}")
+            else
+                case "${sub}" in
+                    network) mapfile -t COMPREPLY < <(compgen -W "full isolated none" -- "${cur}") ;;
+                    autostart) mapfile -t COMPREPLY < <(compgen -W "on off" -- "${cur}") ;;
+                esac
+            fi
+            ;;
+        share)
+            case "${sub}" in
+                "") mapfile -t COMPREPLY < <(compgen -W "list add remove" -- "${cur}") ;;
+                add) mapfile -t COMPREPLY < <(compgen -d -- "${cur}"; compgen -W "--ro" -- "${cur}") ;;
+                remove) mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_names "${instance}" shares)" -- "${cur}") ;;
+            esac
+            ;;
+        app)
+            case "${sub}" in
+                "") mapfile -t COMPREPLY < <(compgen -W "list run add remove" -- "${cur}") ;;
+                run|remove) mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_names "${instance}" apps)" -- "${cur}") ;;
+                add) mapfile -t COMPREPLY < <(compgen -W "--args" -- "${cur}") ;;
+            esac
+            ;;
+        usb)
+            case "${sub}" in
+                "") mapfile -t COMPREPLY < <(compgen -W "list attach detach rules" -- "${cur}") ;;
+                attach) mapfile -t COMPREPLY < <(compgen -W "--port --id --permanent --temporary --note --force" -- "${cur}") ;;
+                detach) mapfile -t COMPREPLY < <(compgen -W "--port --id --permanent" -- "${cur}") ;;
+                rules) mapfile -t COMPREPLY < <(compgen -W "--sync" -- "${cur}") ;;
+            esac
+            ;;
+    esac
+    return 0
+}
+
+complete -F _immutablue_windows immutablue-windows
