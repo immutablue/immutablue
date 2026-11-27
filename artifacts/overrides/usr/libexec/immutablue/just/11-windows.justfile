@@ -93,3 +93,41 @@ windows_share_add instance="":
 [group('windows')]
 windows_doctor:
     {{ IMMUTABLUE_WINDOWS }} doctor
+
+# Snapshot a Windows VM's disk (instant on btrfs); NAME defaults to the time
+[group('windows')]
+windows_snapshot instance="" name="":
+    #!/bin/bash
+    set -euo pipefail
+    args=()
+    if [[ -n "{{ instance }}" ]]; then args+=(-i "{{ instance }}"); fi
+    args+=(snapshot create)
+    if [[ -n "{{ name }}" ]]; then args+=("{{ name }}"); fi
+    exec {{ IMMUTABLUE_WINDOWS }} "${args[@]}"
+
+# Roll a Windows VM back to a snapshot (fzf picks when NAME is empty)
+[group('windows')]
+windows_rollback instance="" name="":
+    #!/bin/bash
+    set -euo pipefail
+    args=()
+    if [[ -n "{{ instance }}" ]]; then args+=(-i "{{ instance }}"); fi
+    args+=(rollback)
+    if [[ -n "{{ name }}" ]]; then args+=("{{ name }}"); fi
+    exec {{ IMMUTABLUE_WINDOWS }} "${args[@]}"
+
+# Pause a running Windows VM (no CPU use; RAM stays allocated)
+[group('windows')]
+windows_pause instance="":
+    #!/bin/bash
+    set -euo pipefail
+    if [[ -n "{{ instance }}" ]]; then exec {{ IMMUTABLUE_WINDOWS }} -i "{{ instance }}" pause; fi
+    exec {{ IMMUTABLUE_WINDOWS }} pause
+
+# Resume a paused Windows VM
+[group('windows')]
+windows_resume instance="":
+    #!/bin/bash
+    set -euo pipefail
+    if [[ -n "{{ instance }}" ]]; then exec {{ IMMUTABLUE_WINDOWS }} -i "{{ instance }}" resume; fi
+    exec {{ IMMUTABLUE_WINDOWS }} resume

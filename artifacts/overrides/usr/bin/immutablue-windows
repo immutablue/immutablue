@@ -29,6 +29,7 @@
 #   logs [-f]              Container output
 #   web                    Open the browser console (install progress, VNC)
 #   connect                Full desktop over RDP (FreeRDP)
+#   pause | resume         Freeze a running instance (no CPU) and continue it
 #   autostart on|off       Start with your user session
 #   apply                  Regenerate the quadlet from settings
 #   update                 Pull the newest dockurr image
@@ -39,6 +40,10 @@
 #                          keyboard, region, username, autostart, extra_args
 #   edit                   fzf menu over the same keys
 #   password               Change the stored login (before install only)
+#
+# Snapshots (reflinked: instant and free on btrfs/XFS):
+#   snapshot list | create [NAME] [--note T] [--live] | delete [NAME]
+#   rollback [NAME] [--no-backup]   Restore a snapshot (keeps the disk before)
 #
 # Shared folders:
 #   share list | add [NAME] [PATH] [--ro] | remove [NAME]
@@ -70,6 +75,8 @@
 #   immutablue-windows -i tools share add projects ~/Projects
 #   immutablue-windows -i tools app add notepad 'C:\Windows\notepad.exe'
 #   immutablue-windows -i tools set cores 6
+#   immutablue-windows -i flasher snapshot create before-fw --note "BIOS 1.2"
+#   immutablue-windows -i flasher rollback before-fw
 #   immutablue-windows list
 #
 # Settings live under .services.windows in ~/.config/immutablue/settings.yaml;
@@ -320,6 +327,8 @@ valid_share_name () { [[ "${1}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]]; }
 valid_app_name () { [[ "${1}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; }
 valid_port_number () { [[ "${1}" =~ ^[0-9]{1,5}$ ]] && (( 10#${1} >= 1024 && 10#${1} <= 65535 )); }
 valid_image () { [[ "${1}" =~ ^[a-z0-9][a-z0-9./_:@-]{0,200}$ ]]; }
+valid_snapshot_name () { [[ "${1}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$ ]]; }
+valid_note () { [[ "${1}" =~ ^[[:print:]]{1,200}$ ]]; }
 
 # valid_unit_text:
 # @text: value bound for a quadlet line
@@ -549,6 +558,7 @@ win_monitor_sock () { printf '%s/%s/monitor.sock\n' "${WIN_RUNTIME_DIR}" "${1}";
 win_temp_usb_file () { printf '%s/%s/usb-temporary\n' "${WIN_RUNTIME_DIR}" "${1}"; }
 win_secret_name () { printf '%s%s-password\n' "${WIN_UNIT_PREFIX}" "${1}"; }
 win_default_share () { printf '%s/%s\n' "${WIN_SHARE_ROOT}" "${1}"; }
+win_snapshot_root () { printf '%s/%s/snapshots\n' "${WIN_DATA_DIR}" "${1}"; }
 win_rule_file () { printf '%s/%s-immutablue-windows-%s.rules\n' "${2}" "${WIN_RULE_PRIORITY}" "${1}"; }
 win_desktop_file () { printf '%s/immutablue-windows-%s.desktop\n' "${WIN_APPS_DIR}" "${1}"; }
 win_app_desktop_file () { printf '%s/immutablue-windows-%s-%s.desktop\n' "${WIN_APPS_DIR}" "${1}" "${2}"; }
@@ -1547,6 +1557,8 @@ EOF
 		# unit fails and the container is stopped rather than left online.
 		printf 'ExecStartPost=%s _isolate %s\n' "${SELF}" "${name}"
 	fi
+	# A paused guest ignores the power button: resume it before podman stops it.
+	printf 'ExecStop=-%s _resume %s\n' "${SELF}" "${name}"
 	printf 'ExecStopPost=-%s _stopped %s\n' "${SELF}" "${name}"
 
 	if [[ "${autostart}" == "true" ]]
@@ -2632,7 +2644,7 @@ cmd_list () {
 	while IFS= read -r name
 	do
 		count=$(( count + 1 ))
-		state="$(win_state "${name}")"
+		state="$(win_display_state "${name}")"
 		usb="$(win_usb_summary "${name}")"
 		printf '%-2s%-16s %-9s %-8s %5s %5s %6s %-9s %-15s %-15s %s\n' \
 			"$([[ "${name}" == "${default}" ]] && printf '*')" "${name}" "${state}" \
@@ -2654,12 +2666,13 @@ cmd_info_instance () {
 	local name="${1}"
 
 	printf '%sWindows instance %s%s\n' "${C_BOLD}" "${name}" "${C_RESET}"
-	printf '  state:      %s%s\n' "$(win_state "${name}")" "$(win_is_installed "${name}" && printf ' (installed)' || printf ' (not installed yet)')"
+	printf '  state:      %s%s\n' "$(win_display_state "${name}")" "$(win_is_installed "${name}" && printf ' (installed)' || printf ' (not installed yet)')"
 	printf '  unit:       %s\n' "$(win_unit_name "${name}")"
 	printf '  image:      %s\n' "$(win_image "${name}")"
 	printf '  storage:    %s\n' "$(win_storage_dir "${name}")"
 	printf '  web:        http://127.0.0.1:%s\n' "$(win_iget "${name}" ports.web)"
 	printf '  rdp:        127.0.0.1:%s\n' "$(win_iget "${name}" ports.rdp)"
+	printf '  snapshots:  %s\n' "$(win_snapshots "${name}" | wc -l)"
 	printf '  settings:\n'
 	N="${name}" win_cfg_get '.services.windows.instances[strenv(N)]' | sed 's/^/    /'
 }
@@ -2975,16 +2988,19 @@ cmd_status () {
 	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple status "State, readiness, isolation and devices" "${PROG} -i tools status"; return 0; }
 	win_resolve_instance
 	name="${RESOLVED_INSTANCE}"
-	state="$(win_state "${name}")"
+	state="$(win_display_state "${name}")"
 	port="$(win_iget "${name}" ports.rdp)"
 	network="$(win_iget "${name}" network)"
 
 	printf '%s%s%s: %s\n' "${C_BOLD}" "${name}" "${C_RESET}" "${state}"
-	if [[ "${state}" == "running" ]]
+	if [[ "${state}" == "running" || "${state}" == "paused" ]]
 	then
 		if [[ "${network}" == "none" ]]
 		then
 			printf '  rdp:        unavailable (network=none)\n'
+		elif [[ "${state}" == "paused" ]]
+		then
+			printf '  rdp:        frozen while paused (resume: %s -i %s resume)\n' "${PROG}" "${name}"
 		else
 			case "$(win_rdp_state "${name}")" in
 				ready) printf '  rdp:        ready on 127.0.0.1:%s\n' "${port}" ;;
@@ -3081,6 +3097,11 @@ win_ensure_running_ready () {
 	then
 		cmd_start_instance "${name}" || exit 1
 		STARTED_HERE="true"
+	fi
+	if win_vm_paused "${name}"
+	then
+		win_info "'${name}' is paused; resuming it"
+		win_resume_vm "${name}" || win_die "could not resume '${name}'"
 	fi
 	win_wait_ready "${name}" "${limit}" || exit 1
 }
@@ -3236,6 +3257,535 @@ cmd_password () {
 	valid_password "${password}" || win_usage_die "the password must be 1-64 printable characters"
 	win_store_password "${name}" "$(win_iget "${name}" username)" "${password}" || win_die "could not store the password"
 	win_ok "password updated for '${name}'"
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: pause and resume
+# ---------------------------------------------------------------------------
+
+# win_vm_paused:
+# @name: instance
+#
+# True when the instance's QEMU is running but its vCPUs are stopped. QEMU
+# answers "VM status: paused" (sometimes with a reason in brackets) or
+# "VM status: running" to `info status`.
+win_vm_paused () {
+	local reply
+
+	win_is_running "${1}" || return 1
+	reply="$(win_monitor "${1}" 'info status' 2>/dev/null)" || return 1
+	[[ "${reply}" == *"status: paused"* ]]
+}
+
+# win_display_state:
+# @name: instance
+#
+# win_state, with "paused" for a running instance whose vCPUs are stopped.
+# Only for display: every check that means "is the container up" keeps using
+# win_state / win_is_running.
+win_display_state () {
+	local state
+
+	state="$(win_state "${1}")"
+	if [[ "${state}" == "running" ]] && win_vm_paused "${1}"
+	then
+		state="paused"
+	fi
+	printf '%s\n' "${state}"
+}
+
+# win_pause_vm:
+# @name: instance
+#
+# Stop the vCPUs. QEMU drains and flushes every disk before `stop` returns, so
+# the disk image on the host is consistent with what the guest has written.
+win_pause_vm () {
+	win_monitor "${1}" stop > /dev/null
+}
+
+# win_resume_vm:
+# @name: instance
+win_resume_vm () {
+	win_monitor "${1}" cont > /dev/null
+}
+
+# cmd_pause:
+#
+# Freeze a running instance in place. It uses no CPU while paused; its RAM
+# stays allocated, its RDP sessions stall, and USB devices stay attached.
+cmd_pause () {
+	local name
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple pause "Freeze a running instance (no CPU use; RAM stays allocated)" "${PROG} -i tools pause" "${PROG} -i tools resume"; return 0; }
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_is_running "${name}" || win_die "'${name}' is not running"
+	if win_vm_paused "${name}"
+	then
+		win_info "'${name}' is already paused"
+		return 0
+	fi
+	win_pause_vm "${name}" || win_die "could not pause '${name}'"
+	win_ok "'${name}' is paused; it uses no CPU, but keeps its $(win_iget "${name}" ram) of RAM (resume: ${PROG} -i ${name} resume)"
+}
+
+# cmd_resume:
+cmd_resume () {
+	local name
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_simple resume "Continue a paused instance" "${PROG} -i tools resume"; return 0; }
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	win_is_running "${name}" || win_die "'${name}' is not running (start it: ${PROG} -i ${name} start)"
+	if ! win_vm_paused "${name}"
+	then
+		win_info "'${name}' is not paused"
+		return 0
+	fi
+	win_resume_vm "${name}" || win_die "could not resume '${name}'"
+	win_ok "'${name}' is running again (Windows corrects its clock on its next time sync)"
+}
+
+# cmd__resume:
+# @name: instance
+#
+# Called by the unit's ExecStop before podman stops the container: a paused
+# guest cannot react to the ACPI power button, so without this every stop of a
+# paused instance would wait out the timeout and then kill Windows.
+cmd__resume () {
+	local name="${1:-}"
+
+	valid_instance_name "${name}" || return 0
+	if win_vm_paused "${name}"
+	then
+		win_resume_vm "${name}" || true
+	fi
+	return 0
+}
+
+
+# ---------------------------------------------------------------------------
+# Commands: snapshots
+# ---------------------------------------------------------------------------
+
+# win_snapshot_dir:
+# @name: instance
+# @snap: snapshot name
+win_snapshot_dir () { printf '%s/%s\n' "$(win_snapshot_root "${1}")" "${2}"; }
+
+# win_snapshots:
+# @name: instance
+#
+# Snapshot names, oldest first (by the time recorded in each snapshot.yaml).
+win_snapshots () {
+	local root
+	local dir
+	local created
+
+	root="$(win_snapshot_root "${1}")"
+	[[ -d "${root}" ]] || return 0
+	for dir in "${root}"/*/
+	do
+		dir="${dir%/}"
+		[[ -f "${dir}/snapshot.yaml" && -d "${dir}/storage" ]] || continue
+		created="$(yq -r '.created // ""' "${dir}/snapshot.yaml" 2>/dev/null)"
+		printf '%s\t%s\n' "${created}" "$(basename -- "${dir}")"
+	done | sort | cut -f2
+}
+
+# win_snapshot_get:
+# @name: instance
+# @snap: snapshot
+# @key: field of snapshot.yaml
+win_snapshot_get () {
+	K="${3}" yq -r '.[strenv(K)] // ""' "$(win_snapshot_dir "${1}" "${2}")/snapshot.yaml" 2>/dev/null
+}
+
+# win_snapshot_exists:
+win_snapshot_exists () {
+	[[ -f "$(win_snapshot_dir "${1}" "${2}")/snapshot.yaml" && -d "$(win_snapshot_dir "${1}" "${2}")/storage" ]]
+}
+
+# win_mirror_nocow:
+# @src: directory
+# @dst: directory (new, empty)
+#
+# btrfs only reflinks between files with the same No_COW flag, and a file
+# takes the flag from its directory when it is created. The storage folder is
+# created +C, so every copy of its files must land in a +C folder too, or the
+# reflink fails with EINVAL and we would fall back to a full copy.
+win_mirror_nocow () {
+	local attrs
+
+	attrs="$(lsattr -d -- "${1}" 2>/dev/null)" || return 0
+	attrs="${attrs%% *}"
+	if [[ "${attrs}" == *C* ]]
+	then
+		chattr +C -- "${2}" > /dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+# win_disk_files:
+# @dir: a storage folder
+#
+# Everything in it except the downloaded install media (*.iso): the disk
+# image and dockur's state files (UEFI variables, MAC address, markers). The
+# ISO is several GiB, is not needed once Windows is installed, and dockur
+# downloads it again if it is ever missing.
+win_disk_files () {
+	find "${1}" -mindepth 1 -maxdepth 1 ! -name '*.iso' ! -name '.*' -print0
+}
+
+# win_copy_disk_files:
+# @src: storage folder to copy from
+# @dst: empty folder to copy into
+# @what: description for messages
+#
+# Copy an instance's disk files, sharing extents (reflink) wherever the
+# filesystem supports it, so a snapshot of a 64 GiB disk takes a second and
+# no space until either side changes. Without reflink support a full copy is
+# needed: that is announced with its size, checked against free space and
+# confirmed. Sets WIN_COPY_MODE to reflink or full.
+win_copy_disk_files () {
+	local src="${1}"
+	local dst="${2}"
+	local what="${3}"
+	local -a files=()
+	local need_kb
+	local free_gb
+	local need_gb
+
+	WIN_COPY_MODE=""
+	mapfile -d '' -t files < <(win_disk_files "${src}")
+	(( ${#files[@]} > 0 )) || { win_err "nothing to copy in ${src}"; return 1; }
+	if cp -a --reflink=always -- "${files[@]}" "${dst}/" 2>/dev/null
+	then
+		WIN_COPY_MODE="reflink"
+		return 0
+	fi
+	find "${dst}" -mindepth 1 -delete 2>/dev/null
+
+	need_kb="$(du -skc -- "${files[@]}" 2>/dev/null | awk 'END { print $1 }')"
+	need_gb=$(( (${need_kb:-0} + 1048575) / 1048576 ))
+	free_gb="$(win_free_gb "${dst}")"
+	win_warn "this filesystem cannot share extents (reflink), so ${what} is a full copy of about ${need_gb} GiB"
+	if (( ${free_gb:-0} < need_gb + 5 ))
+	then
+		win_err "only ${free_gb:-0} GiB free in $(dirname -- "${dst}"); ${what} needs about ${need_gb} GiB plus 5 GiB headroom"
+		return 1
+	fi
+	win_confirm "Copy ${need_gb} GiB for ${what}?" || return 1
+	if ! cp -a --reflink=auto --sparse=always -- "${files[@]}" "${dst}/"
+	then
+		find "${dst}" -mindepth 1 -delete 2>/dev/null
+		win_err "copying failed for ${what}"
+		return 1
+	fi
+	WIN_COPY_MODE="full"
+	return 0
+}
+
+# win_snapshot_take:
+# @name: instance
+# @snap: snapshot name
+# @kind: cold, live or auto
+# @note: free text (may be empty)
+#
+# Copy the instance's storage into snapshots/<snap>/storage and record what
+# the snapshot was taken against. The instance must be stopped or paused
+# (the caller does that); this only copies.
+win_snapshot_take () {
+	local name="${1}"
+	local snap="${2}"
+	local kind="${3}"
+	local note="${4}"
+	local dir
+	local storage
+
+	dir="$(win_snapshot_dir "${name}" "${snap}")"
+	storage="$(win_storage_dir "${name}")"
+	[[ -e "${dir}" ]] && { win_err "snapshot '${snap}' already exists for '${name}'"; return 1; }
+	mkdir -p "$(win_snapshot_root "${name}")" && chmod 0700 "$(win_snapshot_root "${name}")" || return 1
+	mkdir -p "${dir}/storage" || return 1
+	win_mirror_nocow "${storage}" "${dir}/storage"
+	if ! win_copy_disk_files "${storage}" "${dir}/storage" "snapshot '${snap}'"
+	then
+		rm -rf -- "${dir}"
+		return 1
+	fi
+	if ! CREATED="$(date -Iseconds)" KIND="${kind}" NOTE="${note}" MODE="${WIN_COPY_MODE}" \
+		DISK="$(win_iget "${name}" disk)" FMT="$(win_iget "${name}" disk_format)" VER="$(win_iget "${name}" version)" \
+		yq -n '.created = strenv(CREATED) | .kind = strenv(KIND) | .note = strenv(NOTE) |
+			.copy = strenv(MODE) | .disk = strenv(DISK) | .disk_format = strenv(FMT) | .version = strenv(VER)' \
+		| win_atomic_write "${dir}/snapshot.yaml" 0600
+	then
+		rm -rf -- "${dir}"
+		win_err "could not write ${dir}/snapshot.yaml"
+		return 1
+	fi
+	return 0
+}
+
+# win_snapshot_default_name:
+# @name: instance
+# @prefix: text before the time, or ""
+#
+# <prefix>YYYYMMDD-HHMMSS, with -2, -3 ... added if that is taken (two
+# snapshots in the same second).
+win_snapshot_default_name () {
+	local base
+	local snap
+	local n=2
+
+	base="${2}$(date +%Y%m%d-%H%M%S)"
+	snap="${base}"
+	while [[ -e "$(win_snapshot_dir "${1}" "${snap}")" ]]
+	do
+		snap="${base}-${n}"
+		n=$(( n + 1 ))
+	done
+	printf '%s\n' "${snap}"
+}
+
+# win_pick_snapshot:
+# @name: instance
+# @header: question
+#
+# fzf over the instance's snapshots, newest first; prints the name.
+win_pick_snapshot () {
+	local name="${1}"
+	local header="${2}"
+	local -a entries=()
+	local snap
+
+	while IFS= read -r snap
+	do
+		entries+=("${snap}"$'\t'"$(win_snapshot_get "${name}" "${snap}" created)  $(win_snapshot_get "${name}" "${snap}" kind)  $(win_snapshot_get "${name}" "${snap}" note)")
+	done < <(win_snapshots "${name}" | tac)
+	(( ${#entries[@]} > 0 )) || win_die "'${name}' has no snapshots (take one: ${PROG} -i ${name} snapshot create)"
+	win_have_fzf || win_usage_die "name the snapshot (see: ${PROG} -i ${name} snapshot list)"
+	win_pick "${header}" "" "" "${entries[@]}"
+}
+
+# cmd_snapshot:
+cmd_snapshot () {
+	local sub="${1:-list}"
+
+	[[ $# -gt 0 ]] && shift
+	case "${sub}" in
+		list|ls) cmd_snapshot_list "$@" ;;
+		create|new|take) cmd_snapshot_create "$@" ;;
+		delete|remove|rm) cmd_snapshot_delete "$@" ;;
+		restore|rollback) cmd_rollback "$@" ;;
+		-h|--help|help) help_snapshot ;;
+		*) win_usage_die "snapshot: unknown subcommand '${sub}' (list, create, delete, restore)" ;;
+	esac
+}
+
+# cmd_snapshot_list:
+cmd_snapshot_list () {
+	local name
+	local snap
+	local count=0
+
+	[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { help_snapshot; return 0; }
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	printf '%-24s %-25s %-6s %-7s %6s  %s\n' NAME CREATED KIND COPY DISK NOTE
+	while IFS= read -r snap
+	do
+		count=$(( count + 1 ))
+		printf '%-24s %-25s %-6s %-7s %6s  %s\n' "${snap}" \
+			"$(win_snapshot_get "${name}" "${snap}" created)" "$(win_snapshot_get "${name}" "${snap}" kind)" \
+			"$(win_snapshot_get "${name}" "${snap}" copy)" "$(win_snapshot_get "${name}" "${snap}" disk)" \
+			"$(win_snapshot_get "${name}" "${snap}" note)"
+	done < <(win_snapshots "${name}")
+	if (( count == 0 ))
+	then
+		printf '\n%s has no snapshots. Take one: %s -i %s snapshot create\n' "${name}" "${PROG}" "${name}"
+	fi
+}
+
+# cmd_snapshot_create:
+#
+# Snapshot a stopped instance, or with --live a running one: the guest is
+# paused for the copy (seconds with reflink) and resumed afterwards. A live
+# snapshot is crash-consistent, like pulling the plug: Windows boots from it
+# fine, but it holds no RAM state, so a rollback is a cold boot.
+cmd_snapshot_create () {
+	local name
+	local snap=""
+	local note=""
+	local live="false"
+	local arg
+	local was_paused="false"
+	local kind="cold"
+	local rc
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--note)
+				[[ $# -ge 2 ]] || win_usage_die "--note needs text"
+				note="${2}"; shift 2 ;;
+			--live) live="true"; shift ;;
+			-h|--help) help_snapshot; return 0 ;;
+			-*) win_usage_die "snapshot create: unknown option '${arg}'" ;;
+			*)
+				[[ -z "${snap}" ]] || win_usage_die "snapshot create takes one NAME"
+				snap="${arg}"; shift ;;
+		esac
+	done
+	[[ -z "${snap}" ]] || valid_snapshot_name "${snap}" || win_usage_die "invalid snapshot name '${snap}' (letters, digits, . _ -; max 48)"
+	[[ -z "${note}" ]] || valid_note "${note}" || win_usage_die "--note: at most 200 printable characters on one line"
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	[[ -n "${snap}" ]] || snap="$(win_snapshot_default_name "${name}" "")"
+	win_lock
+	win_is_installed "${name}" || win_die "'${name}' has no disk yet; snapshots start once Windows is installed"
+	win_snapshot_exists "${name}" "${snap}" && win_die "snapshot '${snap}' already exists for '${name}'"
+
+	if win_is_running "${name}"
+	then
+		[[ "${live}" == "true" ]] || win_die "'${name}' is running; stop it for a clean snapshot, or pass --live (pauses Windows for the copy; crash-consistent)"
+		kind="live"
+		if win_vm_paused "${name}"
+		then
+			was_paused="true"
+		else
+			win_info "pausing '${name}' for the copy"
+			win_pause_vm "${name}" || win_die "could not pause '${name}'"
+		fi
+	fi
+
+	win_info "snapshotting '${name}' as '${snap}'"
+	win_snapshot_take "${name}" "${snap}" "${kind}" "${note}"
+	rc=$?
+	if [[ "${kind}" == "live" && "${was_paused}" == "false" ]]
+	then
+		win_resume_vm "${name}" || win_warn "'${name}' is still paused; resume it: ${PROG} -i ${name} resume"
+	fi
+	(( rc == 0 )) || win_die "snapshot failed; nothing was kept"
+	win_ok "snapshot '${snap}' of '${name}' taken (${WIN_COPY_MODE} copy$([[ "${kind}" == "live" ]] && printf ', live: crash-consistent'))"
+	win_info "roll back to it with: ${PROG} -i ${name} rollback ${snap}"
+}
+
+# cmd_snapshot_delete:
+#
+# Move a snapshot to the trash. With reflinks it only frees what it alone
+# still holds, which is the blocks the instance changed since.
+cmd_snapshot_delete () {
+	local name
+	local snap="${1:-}"
+
+	[[ "${snap}" == "-h" || "${snap}" == "--help" ]] && { help_snapshot; return 0; }
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	[[ -n "${snap}" ]] || snap="$(win_pick_snapshot "${name}" "Delete which snapshot of ${name}?")" || win_die "cancelled"
+	valid_snapshot_name "${snap}" && win_snapshot_exists "${name}" "${snap}" || win_die "'${name}' has no snapshot '${snap}'"
+	win_lock
+	win_confirm "Move snapshot '${snap}' of '${name}' to the trash?" || win_die "not confirmed; nothing deleted"
+	win_trash "$(win_snapshot_dir "${name}" "${snap}")" || win_die "could not trash $(win_snapshot_dir "${name}" "${snap}")"
+	win_ok "snapshot '${snap}' is in the trash (empty the trash to free its space)"
+}
+
+# cmd_rollback:
+#
+# Put an instance's disk back to a snapshot. Unless --no-backup, the current
+# disk is first kept as a "pre-rollback-<time>" snapshot, so a rollback can
+# itself be rolled back. The swap is done next to the live folder: the
+# snapshot is copied into storage.rollback, then the two folders are
+# exchanged, so a failure part way leaves the instance as it was.
+cmd_rollback () {
+	local name
+	local snap=""
+	local backup="true"
+	local arg
+	local storage new old backup_name=""
+	local snap_disk cur_disk snap_fmt
+
+	while [[ $# -gt 0 ]]
+	do
+		arg="${1}"
+		case "${arg}" in
+			--no-backup) backup="false"; shift ;;
+			-h|--help) help_snapshot; return 0 ;;
+			-*) win_usage_die "rollback: unknown option '${arg}'" ;;
+			*)
+				[[ -z "${snap}" ]] || win_usage_die "rollback takes one snapshot NAME"
+				snap="${arg}"; shift ;;
+		esac
+	done
+	win_resolve_instance
+	name="${RESOLVED_INSTANCE}"
+	[[ -n "${snap}" ]] || snap="$(win_pick_snapshot "${name}" "Roll ${name} back to which snapshot?")" || win_die "cancelled"
+	valid_snapshot_name "${snap}" && win_snapshot_exists "${name}" "${snap}" || win_die "'${name}' has no snapshot '${snap}'"
+	win_lock
+
+	win_confirm "Roll '${name}' back to snapshot '${snap}' ($(win_snapshot_get "${name}" "${snap}" created))?$([[ "${backup}" == "false" ]] && printf ' The current disk goes to the trash.')" || win_die "not confirmed; nothing changed"
+	if win_is_running "${name}"
+	then
+		win_confirm "'${name}' is running. Shut it down now?" || win_die "'${name}' is running; stop it first"
+		cmd_stop_instance "${name}" || win_die "could not stop '${name}'"
+	fi
+
+	storage="$(win_storage_dir "${name}")"
+	new="${storage}.rollback"
+	old="${storage}.previous"
+	rm -rf -- "${new}"
+	[[ ! -e "${old}" ]] || win_die "${old} is left over from an interrupted rollback; check it and remove it, then try again"
+
+	# Keep the disk as it is now, unless told not to (or there is none).
+	if [[ "${backup}" == "true" ]] && win_is_installed "${name}"
+	then
+		backup_name="$(win_snapshot_default_name "${name}" pre-rollback-)"
+		win_info "keeping the current disk as snapshot '${backup_name}'"
+		win_snapshot_take "${name}" "${backup_name}" auto "before rollback to ${snap}" \
+			|| win_die "could not keep the current disk; nothing changed (pass --no-backup to roll back without it)"
+	fi
+
+	# Build the restored folder, then swap it in. Install media stay.
+	mkdir -p "${new}" && chmod 0700 "${new}" || win_die "cannot create ${new}"
+	win_mirror_nocow "${storage}" "${new}"
+	if ! win_copy_disk_files "$(win_snapshot_dir "${name}" "${snap}")/storage" "${new}" "the rollback"
+	then
+		rm -rf -- "${new}"
+		win_die "rollback failed; '${name}' is unchanged"
+	fi
+	find "${storage}" -mindepth 1 -maxdepth 1 -name '*.iso' -exec mv -t "${new}/" -- {} + 2>/dev/null
+	mv -T -- "${storage}" "${old}" || { rm -rf -- "${new}"; win_die "could not move ${storage} aside; '${name}' is unchanged"; }
+	if ! mv -T -- "${new}" "${storage}"
+	then
+		mv -T -- "${old}" "${storage}"
+		win_die "could not put the restored disk in place; '${name}' is unchanged"
+	fi
+	if [[ -n "${backup_name}" ]]
+	then
+		rm -rf -- "${old}"
+	else
+		win_trash "${old}" || win_warn "could not trash the old disk ${old}; delete it yourself"
+	fi
+
+	# dockur grows a disk but cannot shrink one, and the disk format must match
+	# the file: make the settings agree with what the snapshot holds.
+	snap_disk="$(win_snapshot_get "${name}" "${snap}" disk)"
+	cur_disk="$(win_iget "${name}" disk)"
+	if valid_size "${snap_disk}" && valid_size "${cur_disk}" && (( 10#${snap_disk%G} > 10#${cur_disk%G} ))
+	then
+		win_iset "${name}" disk "${snap_disk}"
+		win_info "disk size set back to ${snap_disk}, the size in the snapshot"
+	fi
+	snap_fmt="$(win_snapshot_get "${name}" "${snap}" disk_format)"
+	if valid_disk_format "${snap_fmt}" && [[ "${snap_fmt}" != "$(win_iget "${name}" disk_format)" ]]
+	then
+		win_iset "${name}" disk_format "${snap_fmt}"
+	fi
+	win_apply "${name}"
+	win_ok "'${name}' is back at snapshot '${snap}'$([[ -n "${backup_name}" ]] && printf '; the disk before is snapshot %s' "${backup_name}")"
+	win_info "if you changed the Windows password since the snapshot, the old one is back: ${PROG} -i ${name} password --force"
 }
 
 
@@ -4340,6 +4890,43 @@ Examples:
 EOF
 }
 
+help_snapshot () {
+	cat <<EOF
+Usage: ${PROG} [-i NAME] snapshot list
+       ${PROG} [-i NAME] snapshot create [NAME] [--note TEXT] [--live]
+       ${PROG} [-i NAME] snapshot delete [NAME]
+       ${PROG} [-i NAME] rollback [NAME] [--no-backup]
+
+A snapshot is a copy of the instance's disk and dockur's state files beside
+it (everything in its storage folder but the install ISO). On btrfs and XFS it is
+a reflink: instant, and it takes no space until the disk changes. Elsewhere it
+is a full copy, announced and confirmed first.
+
+  create          Snapshot a stopped instance. NAME defaults to the time
+                  (YYYYMMDD-HHMMSS); letters, digits, . _ - up to 48.
+    --note TEXT   A line stored with it (up to 200 characters)
+    --live        Snapshot a running instance: Windows is paused for the copy
+                  and resumed after. Crash-consistent (like a power cut), not
+                  a RAM snapshot; rolling back to it is a cold boot.
+  list            Snapshots, oldest first (also the default with no subcommand)
+  delete          Move a snapshot to the trash (fzf picks without NAME)
+  rollback        Put the disk back to a snapshot (fzf picks without NAME).
+                  Stops the instance if it runs (after asking). The disk as
+                  it was is kept as snapshot pre-rollback-<time> unless
+    --no-backup   in which case it goes to the trash.
+
+Snapshots live in ${WIN_DATA_DIR}/<instance>/snapshots/. They are not cloned
+with the instance, move with rename, and go to the trash with remove.
+
+Examples:
+  ${PROG} -i flasher snapshot create before-fw --note "before BIOS 1.2 flash"
+  ${PROG} -i flasher rollback before-fw
+  ${PROG} -i tools snapshot create --live
+  ${PROG} -i tools snapshot list
+  ${PROG} -i tools snapshot delete 20261127-101500
+EOF
+}
+
 help_usb () {
 	cat <<EOF
 Usage: ${PROG} usb list
@@ -4465,6 +5052,10 @@ main () {
 		logs|log) cmd_logs "$@" ;;
 		web|console) cmd_web "$@" ;;
 		connect|rdp|desktop) cmd_connect "$@" ;;
+		pause|suspend) cmd_pause "$@" ;;
+		resume|unpause) cmd_resume "$@" ;;
+		snapshot|snapshots|snap) cmd_snapshot "$@" ;;
+		rollback) cmd_rollback "$@" ;;
 		autostart) cmd_autostart "$@" ;;
 		apply) cmd_apply "$@" ;;
 		update|pull) cmd_update "$@" ;;
@@ -4478,6 +5069,7 @@ main () {
 		help) show_help ;;
 		_isolate) cmd__isolate "$@" ;;
 		_stopped) cmd__stopped "$@" ;;
+		_resume) cmd__resume "$@" ;;
 		_preview) cmd__preview "$@" ;;
 		_render) win_render_quadlet "${1:?}" ;;
 		*) win_usage_die "unknown command '${cmd}'" ;;

@@ -92,6 +92,11 @@ input="$(cat)"
 printf 'monitor %s\n' "${input}" >> "${TRACE}"
 printf 'QEMU 10.0.0 monitor - type help for more information\n(qemu) %s\n' "${input}"
 if [[ "${input}" == "info qtree" ]]; then cat "${FIX}/qtree" 2>/dev/null; fi
+case "${input}" in
+	"info status") printf 'VM status: %s\n' "$(cat "${FIX}/vmstatus" 2>/dev/null || echo running)" ;;
+	stop) echo paused > "${FIX}/vmstatus" ;;
+	cont) echo running > "${FIX}/vmstatus" ;;
+esac
 if [[ -n "${MONITOR_FAIL:-}" ]]; then echo "Error: could not add USB device"; fi
 MOCK
 printf '#!/bin/bash\necho 8\n' > "${fix}/bin/nproc"
@@ -190,7 +195,7 @@ echo "immutablue-windows CLI"
 expect_exit 'help exits 0' 0 run --help
 expect_exit 'license exits 0' 0 run --license
 expect_exit 'unknown command is a usage error' 2 run frobnicate
-for c in create list info default clone rename remove start stop restart status logs web connect autostart apply update doctor set edit password share app usb
+for c in create list info default clone rename remove start stop restart status logs web connect pause resume snapshot rollback autostart apply update doctor set edit password share app usb
 do
 	expect_exit "${c} --help exits 0" 0 run "${c}" --help
 done
@@ -405,6 +410,107 @@ expect_in 'default changed' 'flasher' "$(yq -r '.services.windows.default' "${cf
 expect_exit 'default unknown' 1 run default nope
 expect_exit 'unknown instance' 1 run -i nope status
 expect_exit 'connect to network=none refused' 1 run -i offline connect
+
+# ---------------------------------------------------------------- pause / resume
+
+expect_in 'quadlet resumes a paused guest before stopping' "ExecStop=-${cli} _resume tools" "$(quadlet tools)"
+expect_exit 'pause a stopped instance refused' 1 run -i tools pause
+set_state tools running
+make_socket tools
+echo running > "${fix}/vmstatus"
+: > "${fix}/trace"
+expect_exit 'pause' 0 run -i tools pause
+expect_in 'pause sends stop to QEMU' 'monitor stop' "$(cat "${fix}/trace")"
+expect_exit 'status (paused)' 0 run -i tools status
+expect_in 'status shows paused' 'tools: paused' "$(cat "${fix}/out")"
+expect_in 'status does not probe RDP while paused' 'frozen while paused' "$(cat "${fix}/out")"
+expect_exit 'list (paused)' 0 run list
+expect_in 'list shows paused' 'paused' "$(grep tools "${fix}/out")"
+: > "${fix}/trace"
+expect_exit 'pause twice is fine' 0 run -i tools pause
+expect_not_in 'no second stop' 'monitor stop' "$(cat "${fix}/trace")"
+expect_exit '_resume hook resumes' 0 run _resume tools
+expect_in '_resume sends cont' 'monitor cont' "$(cat "${fix}/trace")"
+expect_exit '_resume ignores bad names' 0 run _resume 'x;y'
+expect_exit 'resume when not paused is fine' 0 run -i tools resume
+run -i tools pause > /dev/null 2>&1
+expect_exit 'resume' 0 run -i tools resume
+[[ "$(cat "${fix}/vmstatus")" == "running" ]] && ok 'resume leaves the guest running' || bad 'resume leaves the guest running'
+set_state tools stopped
+expect_exit 'resume a stopped instance refused' 1 run -i tools resume
+
+# ---------------------------------------------------------------- snapshots
+
+st="${fix}/home/.local/share/immutablue/windows/tools/storage"
+snaps="${fix}/home/.local/share/immutablue/windows/tools/snapshots"
+printf 'disk-v1' > "${st}/data.img"
+printf 'vars-v1' > "${st}/windows.vars"
+printf 'iso' > "${st}/win11x64.iso"
+expect_exit 'snapshot before install refused' 1 run -i flasher snapshot create --yes
+expect_exit 'snapshot bad name' 2 run -i tools snapshot create 'a b' --yes
+expect_exit 'snapshot note too long' 2 run -i tools snapshot create n1 --note "$(printf 'x%.0s' {1..201})" --yes
+expect_exit 'snapshot create' 0 run -i tools snapshot create s1 --note 'first one' --yes
+[[ "$(cat "${snaps}/s1/storage/data.img" 2>/dev/null)" == "disk-v1" ]] && ok 'snapshot copies the disk' || bad 'snapshot copies the disk'
+[[ -f "${snaps}/s1/storage/windows.vars" ]] && ok 'snapshot copies UEFI vars' || bad 'snapshot copies UEFI vars'
+[[ ! -e "${snaps}/s1/storage/win11x64.iso" ]] && ok 'snapshot skips the install ISO' || bad 'snapshot skips the install ISO'
+expect_in 'snapshot records the note' 'first one' "$(yq -r '.note' "${snaps}/s1/snapshot.yaml")"
+expect_in 'snapshot records kind cold' 'cold' "$(yq -r '.kind' "${snaps}/s1/snapshot.yaml")"
+expect_in 'snapshot records the disk size' '96G' "$(yq -r '.disk' "${snaps}/s1/snapshot.yaml")"
+case "$(stat -f -c %T "${fix}")" in
+	btrfs|xfs) expect_in 'snapshot is a reflink here' 'reflink' "$(yq -r '.copy' "${snaps}/s1/snapshot.yaml")" ;;
+	*) expect_in 'snapshot falls back to a full copy here' 'full' "$(yq -r '.copy' "${snaps}/s1/snapshot.yaml")" ;;
+esac
+expect_exit 'duplicate snapshot refused' 1 run -i tools snapshot create s1 --yes
+expect_exit 'snapshot without a name' 0 run -i tools snapshot create --yes
+expect_exit 'two unnamed snapshots in one second' 0 run -i tools snapshot create --yes
+[[ "$(find "${snaps}" -mindepth 1 -maxdepth 1 -name '2*' | wc -l)" == "2" ]] && ok 'unnamed snapshots get distinct names' || bad 'unnamed snapshots get distinct names'
+
+set_state tools running
+echo running > "${fix}/vmstatus"
+expect_exit 'snapshot of a running instance needs --live' 1 run -i tools snapshot create r1 --yes
+: > "${fix}/trace"
+expect_exit 'live snapshot' 0 run -i tools snapshot create live1 --live --yes
+expect_in 'live snapshot pauses' 'monitor stop' "$(cat "${fix}/trace")"
+expect_in 'live snapshot resumes' 'monitor cont' "$(cat "${fix}/trace")"
+expect_in 'live snapshot kind' 'live' "$(yq -r '.kind' "${snaps}/live1/snapshot.yaml")"
+echo paused > "${fix}/vmstatus"
+: > "${fix}/trace"
+expect_exit 'live snapshot of a paused instance' 0 run -i tools snapshot create live2 --live --yes
+expect_not_in 'paused instance stays paused' 'monitor cont' "$(cat "${fix}/trace")"
+echo running > "${fix}/vmstatus"
+expect_exit 'rollback of a running instance without a terminal refused' 1 run -i tools rollback s1
+set_state tools stopped
+
+expect_exit 'snapshot list' 0 run -i tools snapshot list
+expect_in 'list shows the snapshot' 's1' "$(cat "${fix}/out")"
+expect_in 'list shows the note' 'first one' "$(cat "${fix}/out")"
+expect_exit 'snapshot with no subcommand lists' 0 run -i tools snapshot
+expect_exit 'info counts snapshots' 0 run -i tools info
+expect_in 'info shows snapshots' 'snapshots:  5' "$(cat "${fix}/out")"
+
+printf 'disk-v2' > "${st}/data.img"
+N=tools yq -i '.services.windows.instances[strenv(N)].disk = "64G"' "${cfg}"
+expect_exit 'rollback unknown refused' 1 run -i tools rollback nope --yes
+expect_exit 'rollback without --yes and no terminal refused' 1 run -i tools rollback s1
+expect_exit 'rollback' 0 run -i tools rollback s1 --yes
+[[ "$(cat "${st}/data.img")" == "disk-v1" ]] && ok 'rollback restores the disk' || bad 'rollback restores the disk'
+[[ -f "${st}/win11x64.iso" ]] && ok 'rollback keeps the install ISO' || bad 'rollback keeps the install ISO'
+[[ ! -e "${st}.previous" && ! -e "${st}.rollback" ]] && ok 'rollback leaves no temporary folders' || bad 'rollback leaves no temporary folders'
+backup="$(find "${snaps}" -mindepth 1 -maxdepth 1 -name 'pre-rollback-*' | head -n1)"
+[[ -n "${backup}" && "$(cat "${backup}/storage/data.img")" == "disk-v2" ]] && ok 'rollback keeps the previous disk as a snapshot' || bad 'rollback keeps the previous disk as a snapshot'
+expect_in 'rollback grows the disk setting back' '96G' "$(setting tools disk)"
+expect_exit 'rollback again in the same second' 0 run -i tools rollback s1 --yes
+[[ "$(find "${snaps}" -mindepth 1 -maxdepth 1 -name 'pre-rollback-*' | wc -l)" == "2" ]] && ok 'each rollback keeps its own backup' || bad 'each rollback keeps its own backup'
+printf 'disk-v3' > "${st}/data.img"
+expect_exit 'rollback --no-backup' 0 run -i tools rollback live1 --no-backup --yes
+[[ "$(find "${snaps}" -mindepth 1 -maxdepth 1 -name 'pre-rollback-*' | wc -l)" == "2" ]] && ok '--no-backup takes no backup' || bad '--no-backup takes no backup'
+[[ -d "${fix}/home/.local/share/Trash/files/storage.previous" ]] && ok '--no-backup trashes the old disk' || bad '--no-backup trashes the old disk'
+
+expect_exit 'snapshot delete without --yes and no terminal refused' 1 run -i tools snapshot delete s1
+expect_exit 'snapshot delete' 0 run -i tools snapshot delete s1 --yes
+[[ ! -e "${snaps}/s1" && -d "${fix}/home/.local/share/Trash/files/s1" ]] && ok 'snapshot delete trashes it' || bad 'snapshot delete trashes it'
+expect_exit 'snapshot delete unknown' 1 run -i tools snapshot delete s1 --yes
+expect_exit 'snapshot unknown subcommand' 2 run -i tools snapshot frob
 
 # ---------------------------------------------------------------- clone / rename / remove
 

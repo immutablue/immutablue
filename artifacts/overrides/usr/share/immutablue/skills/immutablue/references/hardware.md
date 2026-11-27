@@ -38,6 +38,9 @@ immutablue-windows -i NAME usb attach --port 3-2        # temporary, by socket
 immutablue-windows -i NAME usb attach --id 046d:c52b --permanent
 immutablue-windows -i NAME share add projects ~/Projects [--ro]
 immutablue-windows -i NAME app add NAME 'C:\Path\tool.exe'   # RemoteApp launcher
+immutablue-windows -i NAME snapshot create before-fw   # reflink: instant on btrfs (--live if running)
+immutablue-windows -i NAME rollback before-fw          # keeps the current disk as pre-rollback-<time>
+immutablue-windows -i NAME pause | resume              # freeze vCPUs; RAM stays
 immutablue-windows doctor
 ```
 
@@ -46,6 +49,8 @@ immutablue-windows doctor
 - `network: isolated` blocks the guest's outbound connections (iptables rule installed by the unit's `ExecStartPost`, fail-closed); `none` removes the NIC (console only, no RDP).
 - RemoteApp (`app run`) fails while a desktop session is signed in on the VM console (exit 1, "Windows refused the RemoteApp"): sign it out from the web console. New installs turn dockur's auto-logon off in `install.bat`; older ones need `AutoAdminLogon=0` set once in Windows.
 - Readiness is two-stage: an RDP X.224 probe, then FreeRDP `/sec:nla /auth-only` (dockur disables NLA, so plain auth-only checks nothing). `IMMUTABLUE_WINDOWS_RDP_LOG=FILE` keeps FreeRDP's log from `app run`.
+- Before any risky step in Windows (vendor installer, firmware tool, feature update), stop the instance and `snapshot create`. Snapshots live in `~/.local/share/immutablue/windows/<name>/snapshots/`, hold `storage/` minus the ISO, and are reflinks into a `+C` folder (btrfs refuses reflinks between NOCOW and COW files). A `--live` snapshot pauses the guest for the copy and is only crash-consistent.
+- A paused instance (`status` says `paused`) has frozen RDP; `connect`/`app run` resume it, and the unit's `ExecStop` resumes it so shutdown is clean.
 - Not available on freebsd-be (no KVM). PCI/VFIO passthrough is not implemented; use libvirt for that.
 
 ## Hardware video acceleration

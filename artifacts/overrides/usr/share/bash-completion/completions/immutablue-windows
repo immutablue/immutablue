@@ -41,6 +41,20 @@ _immutablue_windows_usb() {
     done
 }
 
+# Snapshot names of the selected instance (directories with a snapshot.yaml).
+_immutablue_windows_snapshots() {
+    local instance="${1}" dir
+    if [[ -z "${instance}" && -f "${_immutablue_windows_cfg}" ]]
+    then
+        instance="$(yq -r '.services.windows.default // ""' "${_immutablue_windows_cfg}" 2>/dev/null)"
+    fi
+    [[ -n "${instance}" ]] || return 0
+    for dir in "${IMMUTABLUE_WINDOWS_DATA_DIR:-${HOME}/.local/share/immutablue/windows}/${instance}/snapshots"/*/
+    do
+        [[ -f "${dir}snapshot.yaml" ]] && basename -- "${dir}"
+    done
+}
+
 _immutablue_windows() {
     local cur prev cmd="" sub="" instance="" i word
     COMPREPLY=()
@@ -91,7 +105,7 @@ _immutablue_windows() {
 
     if [[ -z "${cmd}" ]]
     then
-        mapfile -t COMPREPLY < <(compgen -W "create list info default clone rename remove start stop restart status logs web connect autostart apply update doctor set edit password share app usb help -i --instance -y --yes --no-fzf -h --help --license" -- "${cur}")
+        mapfile -t COMPREPLY < <(compgen -W "create list info default clone rename remove start stop restart status logs web connect pause resume snapshot rollback autostart apply update doctor set edit password share app usb help -i --instance -y --yes --no-fzf -h --help --license" -- "${cur}")
         return 0
     fi
 
@@ -104,6 +118,14 @@ _immutablue_windows() {
             ;;
         remove) mapfile -t COMPREPLY < <(compgen -W "--keep-disk --yes --help" -- "${cur}") ;;
         connect) mapfile -t COMPREPLY < <(compgen -W "--keep-alive --stop --fullscreen --scale --timeout --help" -- "${cur}") ;;
+        rollback) mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_snapshots "${instance}") --no-backup" -- "${cur}") ;;
+        snapshot)
+            case "${sub}" in
+                "") mapfile -t COMPREPLY < <(compgen -W "list create delete restore" -- "${cur}") ;;
+                create) mapfile -t COMPREPLY < <(compgen -W "--note --live" -- "${cur}") ;;
+                delete|restore) mapfile -t COMPREPLY < <(compgen -W "$(_immutablue_windows_snapshots "${instance}") --no-backup" -- "${cur}") ;;
+            esac
+            ;;
         logs) mapfile -t COMPREPLY < <(compgen -W "-f --follow" -- "${cur}") ;;
         autostart) mapfile -t COMPREPLY < <(compgen -W "on off" -- "${cur}") ;;
         apply) mapfile -t COMPREPLY < <(compgen -W "--all" -- "${cur}") ;;
