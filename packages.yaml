@@ -425,6 +425,14 @@ immutablue:
     # xcb-util-wm-devel above are the matching XWayland build deps; this is
     # the runtime server the compositor spawns.
     - {name: xorg-x11-server-Xwayland, pacman: xorg-xwayland, freebsd: xwayland}
+    # gowl-hop moves a program, live, from one compositor to another (an
+    # agent's desktop to the session).  An X11 program cannot take the
+    # compositor's own XWayland with it, so gowl-hop gives it an X server
+    # of its own that is itself behind the proxy: xwayland-satellite, a
+    # rootless Xwayland as an ordinary Wayland client, started only when
+    # the program first connects to X.  Same name on Fedora, Arch (extra)
+    # and FreeBSD (x11/xwayland-satellite).
+    - xwayland-satellite
     - {name: xrdp, pacman: null}
     - ydotool
     - {name: dbus-devel, pacman: dbus, freebsd: dbus}
