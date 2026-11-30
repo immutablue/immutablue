@@ -1,0 +1,37 @@
+# bash completion for immutablue-backend
+
+_immutablue_backend() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    COMPREPLY=()
+
+    if [[ "${COMP_CWORD}" -eq 1 ]]
+    then
+        local words="name status deployments healthy pending upgrade rollback rebase kargs cleanup list-pkgs has-pkg pkg-owner image-ref"
+        [[ "${cur}" == -* ]] && words="-h --help --license"
+        mapfile -t COMPREPLY < <(compgen -W "${words}" -- "${cur}")
+        return 0
+    fi
+
+    # rebase is left alone: its values come from the registry, and a network
+    # round trip on TAB would hang the prompt.
+    case "${COMP_WORDS[1]}" in
+        has-pkg)
+            # Cached for the life of the shell; the list changes with the image.
+            # Matched with awk, not compgen -W, so nothing in it is expanded.
+            if [[ -z "${_IMMUTABLUE_BACKEND_PKGS:-}" ]]
+            then
+                # rpm lists name-version-release.arch, which has-pkg does not
+                # accept; pacman and pkg list plain names, which this leaves.
+                _IMMUTABLUE_BACKEND_PKGS="$(immutablue-backend list-pkgs 2>/dev/null |
+                    sed -E 's/-[^-]+-[^-]+\.(noarch|x86_64|aarch64|i686)$//' | sort -u)"
+            fi
+            mapfile -t COMPREPLY < <(awk -v p="${cur}" 'index($0, p) == 1' <<< "${_IMMUTABLUE_BACKEND_PKGS}")
+            ;;
+        pkg-owner)
+            compopt -o filenames 2>/dev/null
+            mapfile -t COMPREPLY < <(compgen -f -- "${cur}")
+            ;;
+    esac
+}
+
+complete -F _immutablue_backend immutablue-backend

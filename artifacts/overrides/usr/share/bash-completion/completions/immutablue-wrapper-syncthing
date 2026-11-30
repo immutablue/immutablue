@@ -1,0 +1,2 @@
+# bash completion for immutablue-wrapper-syncthing, which takes no arguments
+complete -W "" immutablue-wrapper-syncthing

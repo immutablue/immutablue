@@ -1,0 +1,5 @@
+# bash completion for immutablue-update
+#
+# It takes no arguments. An empty word list stops bash from offering file
+# names, which would suggest that it does.
+complete -W "" immutablue-update

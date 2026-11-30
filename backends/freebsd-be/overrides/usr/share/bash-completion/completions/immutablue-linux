@@ -1,0 +1,25 @@
+# bash completion for immutablue-linux
+
+_immutablue_linux() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" words=""
+    COMPREPLY=()
+
+    if [[ "${COMP_CWORD}" -eq 1 ]]
+    then
+        words="setup status mount shell run chroot brew-setup box"
+        [[ "${cur}" == -* ]] && words="-h --help --license"
+    else
+        case "${COMP_WORDS[1]}" in
+            setup)
+                words="--distro --image --force"
+                [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--distro" ]] && words="fedora arch"
+                ;;
+            box)
+                [[ "${COMP_CWORD}" -eq 2 ]] && words="create enter list rm"
+                ;;
+        esac
+    fi
+    mapfile -t COMPREPLY < <(compgen -W "${words}" -- "${cur}")
+}
+
+complete -F _immutablue_linux immutablue-linux

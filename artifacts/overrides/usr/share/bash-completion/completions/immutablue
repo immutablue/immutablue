@@ -83,6 +83,19 @@ _immutablue_recipe_args() {
             # listing mode, and these change only when upstream adds a model.
             echo "tiny tiny.en base base.en small small.en medium medium.en large-v3 large-v3-turbo"
             ;;
+        kali_shell|kali_remove)
+            podman ps --all --filter label=io.immutablue.kali.instance \
+                --format '{{.Label "io.immutablue.kali.instance"}}' 2>/dev/null \
+                | grep -E '^[a-z0-9][a-z0-9-]*$'
+            ;;
+        windows_*)
+            if [[ -f "${HOME}/.config/immutablue/settings.yaml" ]]
+            then
+                yq -r '(.services.windows.instances // {}) | keys | .[]' \
+                    "${HOME}/.config/immutablue/settings.yaml" 2>/dev/null \
+                    | grep -E '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+            fi
+            ;;
         immutablue_make_command)
             # Proxied Makefile targets people actually invoke by hand.
             echo "install install_flatpak install_distrobox install_brew post_install"

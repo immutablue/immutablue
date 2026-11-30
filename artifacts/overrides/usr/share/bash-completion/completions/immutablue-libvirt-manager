@@ -1,0 +1,18 @@
+# bash completion for immutablue-libvirt-manager
+
+_immutablue_libvirt_manager() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" i words="enable disable status"
+    COMPREPLY=()
+    [[ "${cur}" == -* ]] && words="--dry-run -s --sudo -h --help"
+
+    # The command ends the line: nothing after it is read.
+    for (( i = 1; i < COMP_CWORD; i++ ))
+    do
+        case "${COMP_WORDS[i]}" in
+            enable|disable|status) return 0 ;;
+        esac
+    done
+    mapfile -t COMPREPLY < <(compgen -W "${words}" -- "${cur}")
+}
+
+complete -F _immutablue_libvirt_manager immutablue-libvirt-manager

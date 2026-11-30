@@ -47,6 +47,21 @@ then
         export BREW_BASH_COMPLETION=1
     fi
 
+    # Completions for Immutablue's own commands. Sourced here rather than left
+    # to bash-completion's loader, which may not be installed and on FreeBSD
+    # looks under /usr/local. The files only define functions, so this is cheap.
+    if [[ $- == *i* ]] && [[ "$(immutablue-settings .immutablue.profile.enable_immutablue_bash_completions 2>/dev/null)" != "false" ]]
+    then
+        for f in /usr/share/bash-completion/completions/{immutablue,immutablue-*,kuberblue}
+        do
+            if [[ -r "${f}" ]]
+            then
+                source "${f}"
+            fi
+        done
+        unset f
+    fi
+
     # starship prompt by default
     type starship &>/dev/null
     if [[ $? -eq 0 ]]

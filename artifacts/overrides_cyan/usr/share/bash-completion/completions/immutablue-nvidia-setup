@@ -1,0 +1,10 @@
+# bash completion for immutablue-nvidia-setup
+
+_immutablue_nvidia_setup() {
+    local words="--driver --status --activate -h --help --license"
+    COMPREPLY=()
+    [[ "${COMP_WORDS[COMP_CWORD-1]}" == "--driver" ]] && words="open 580 none"
+    mapfile -t COMPREPLY < <(compgen -W "${words}" -- "${COMP_WORDS[COMP_CWORD]}")
+}
+
+complete -F _immutablue_nvidia_setup immutablue-nvidia-setup

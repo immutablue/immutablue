@@ -63,6 +63,9 @@ immutablue:
     # Enable brew bash completions 
     enable_brew_bash_completions: true
 
+    # Load completions for Immutablue's own commands
+    enable_immutablue_bash_completions: true
+
     # Enable sourcing fzf-git
     # - /usr/bin/fzf-git
     enable_sourcing_fzf_git: true

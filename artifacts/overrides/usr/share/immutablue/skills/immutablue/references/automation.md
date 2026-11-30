@@ -276,6 +276,7 @@ Runs for every login shell, driven by `immutablue.profile.*`:
 | `ulimit_nofile` | `524288` | `ulimit -n` for non-root users |
 | `enable_starship` | `true` | `eval "$(starship init bash)"` |
 | `enable_brew_bash_completions` | `true` | sources linuxbrew's `bash_completion.d/*` |
+| `enable_immutablue_bash_completions` | `true` | sources completions for `immutablue*` and `kuberblue` |
 | `enable_sourcing_fzf_git` | `true` | sources `/usr/bin/fzf-git` |
 
 Turn one off per user in `~/.config/immutablue/settings.yaml`. The `25-` prefix
