@@ -53,6 +53,16 @@ immutablue-windows doctor
 - A paused instance (`status` says `paused`) has frozen RDP; `connect`/`app run` resume it, and the unit's `ExecStop` resumes it so shutdown is clean.
 - Not available on freebsd-be (no KVM). PCI/VFIO passthrough is not implemented; use libvirt for that.
 
+## Kali tools (immutablue-kali)
+
+Kali in rootless podman, one container per engagement. `immutablue-kali create NAME [--tier essentials|standard|full|everything]` builds the image locally on first use; then `shell NAME` or `run NAME -- COMMAND`. `~/.local/immutablue/kali/NAME` (root configurable: `.services.kali.workspace_root`) is `/work`; the rest of `$HOME` is not mounted.
+
+- Raw sockets work (bridge, `NET_RAW`, `NET_ADMIN`). ARP discovery of the LAN, monitor mode and host packet capture do not: the instance is behind NAT.
+- Do not move it to pasta or host networking: rootless pasta answers ARP for every address, and host networking blocks raw sockets.
+- `--tun` allows VPN tunnels and turns off SELinux confinement for that instance.
+- `remove` keeps the workspace. `podman container prune` also deletes stopped instances.
+- Only use it against systems the user owns or is authorized to test.
+
 ## Hardware video acceleration
 
 GUI variants ship the RPM Fusion *freeworld* Mesa VA-API/VDPAU drivers, so AMD and

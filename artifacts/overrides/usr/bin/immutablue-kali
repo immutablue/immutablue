@@ -1,0 +1,393 @@
+#!/bin/bash
+# immutablue-kali - Kali Linux tools in rootless podman, one box per engagement
+#
+# Usage:
+#   immutablue-kali <command> [args]
+#
+# Commands:
+#   tiers                      List the tiers and whether each is built
+#   build [TIER]               Build a tier's image if it is missing
+#   update [TIER]              Rebuild a tier from the newest Kali packages
+#   create NAME [options]      Create an instance (builds its image if needed)
+#     --tier TIER              essentials | standard | full | everything
+#     --network MODE           bridge (default) | none
+#     --tun                    Allow VPN tunnels; turns off SELinux confinement
+#   list                       List instances
+#   shell NAME                 Open a shell, starting the instance if needed
+#   run NAME -- COMMAND...     Run one command, starting the instance if needed
+#   stop NAME                  Stop an instance
+#   remove NAME [--yes]        Delete an instance; its workspace is kept
+#   doctor                     Check that this host can run instances
+#
+# Options:
+#   -h, --help                 Show this help
+#   --license                  Show license information
+#
+# Examples:
+#   immutablue-kali create acme
+#   immutablue-kali create lab --tier full --tun
+#   immutablue-kali shell acme
+#   immutablue-kali run acme -- nmap -sS 192.0.2.10 > scan.txt
+#   immutablue-kali remove acme
+#
+# Only scan systems you own or are authorized to test.
+#
+# An instance sees its own workspace (as /work) and not the rest of $HOME:
+# ~/.local/immutablue/kali/NAME, or under .services.kali.workspace_root.
+# Software added with apt lives in the instance and is lost when it is removed,
+# including by `podman container prune` while it is stopped.
+#
+# Networking is rootless: raw sockets work, but the instance is behind NAT, so
+# ARP discovery of the LAN, monitor mode and packet capture of the host's
+# interfaces do not. `bridge` still reaches the LAN and the internet.
+#
+# Defaults come from .services.kali in the immutablue-settings cascade. To keep
+# workspaces elsewhere, in ~/.config/immutablue/settings.yaml:
+#
+#   services:
+#     kali:
+#       workspace_root: /srv/engagements
+#
+# Exit codes:
+#   0 - Success (run and shell return the command's own status)
+#   1 - Failure
+#   2 - Usage error
+
+set -euo pipefail
+
+PROG="immutablue-kali"
+KALI_LIB_DIR="${IMMUTABLUE_KALI_LIB_DIR:-/usr/libexec/immutablue/kali}"
+KALI_IMAGE="localhost/${PROG}"
+KALI_MARKER=".${PROG}"
+KALI_LABEL="io.immutablue.kali.instance"
+TIERS=(essentials standard full everything)
+
+die () {
+	echo "${PROG}: ${1}" >&2
+	exit "${2:-1}"
+}
+
+usage () {
+	# The header comment is the help text: everything from line 2 to the first
+	# line that is not a comment.
+	awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
+}
+
+# Value of .services.kali.KEY, or DEFAULT when unset or unreadable.
+setting () {
+	local key="${1}"
+	local default="${2}"
+	local value
+
+	value="$(immutablue-settings ".services.kali.${key}" 2>/dev/null)" || value=""
+	if [[ -z "${value}" || "${value}" == "null" ]]
+	then
+		value="${default}"
+	fi
+	printf '%s\n' "${value}"
+}
+
+# The Kali metapackage behind a tier.
+tier_package () {
+	case "${1}" in
+		essentials) echo "kali-linux-headless" ;;
+		standard)   echo "kali-linux-default" ;;
+		full)       echo "kali-linux-large" ;;
+		everything) echo "kali-linux-everything" ;;
+		*) die "unknown tier '${1}' (use: ${TIERS[*]})" 2 ;;
+	esac
+}
+
+require_host () {
+	[[ "$(uname -s)" == "Linux" ]] || die "Linux only"
+	[[ "$(id -u)" -ne 0 ]] || die "run this as your user, not root"
+	command -v podman > /dev/null || die "podman is not installed"
+}
+
+# Names become container, host and directory names, so keep them plain.
+check_name () {
+	[[ "${1}" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] ||
+		die "invalid name '${1}' (lowercase letters, digits and -, up to 40)" 2
+}
+
+# Only ever act on a container this tool created.
+require_instance () {
+	local found
+
+	check_name "${1}"
+	found="$(podman container inspect --format "{{index .Config.Labels \"${KALI_LABEL}\"}}" \
+		"${PROG}-${1}" 2>/dev/null)" || die "no instance named '${1}'"
+	[[ "${found}" == "${1}" ]] || die "'${PROG}-${1}' was not created by ${PROG}"
+}
+
+build_tier () {
+	local tier="${1}"
+	local package
+	shift
+
+	package="$(tier_package "${tier}")"
+	podman build "$@" \
+		--build-arg "KALI_BASE=$(setting base_image docker.io/kalilinux/kali-rolling:latest)" \
+		--build-arg "TIER_PACKAGE=${package}" \
+		--tag "${KALI_IMAGE}:${tier}" \
+		--file "${KALI_LIB_DIR}/Containerfile" "${KALI_LIB_DIR}" >&2 ||
+		die "building tier '${tier}' failed"
+}
+
+cmd_tiers () {
+	local tier state package
+
+	for tier in "${TIERS[@]}"
+	do
+		state="not built"
+		if podman image exists "${KALI_IMAGE}:${tier}"
+		then
+			state="built"
+		fi
+		package="$(tier_package "${tier}")"
+		printf '%-12s %-24s %s\n' "${tier}" "${package}" "${state}"
+	done
+}
+
+cmd_build () {
+	local tier
+
+	[[ $# -le 1 ]] || die "build takes one tier" 2
+	tier="${1:-$(setting tier essentials)}"
+	tier_package "${tier}" > /dev/null
+	if podman image exists "${KALI_IMAGE}:${tier}"
+	then
+		echo "${tier} is already built; use 'update' to refresh it" >&2
+		return 0
+	fi
+	build_tier "${tier}"
+}
+
+cmd_update () {
+	local tier
+
+	[[ $# -le 1 ]] || die "update takes one tier" 2
+	tier="${1:-$(setting tier essentials)}"
+	build_tier "${tier}" --pull=newer --no-cache
+	echo "instances keep the image they were created from until recreated" >&2
+}
+
+cmd_create () {
+	local name="" tier network tun="false" root workspace
+	local -a args
+
+	tier="$(setting tier essentials)"
+	network="$(setting network bridge)"
+	while [[ $# -gt 0 ]]
+	do
+		case "${1}" in
+			--tier|--network)
+				[[ $# -ge 2 ]] || die "${1} needs a value" 2
+				if [[ "${1}" == "--tier" ]]
+				then
+					tier="${2}"
+				else
+					network="${2}"
+				fi
+				shift 2
+				;;
+			--tun) tun="true"; shift ;;
+			-*) die "unknown option '${1}'" 2 ;;
+			*)
+				[[ -z "${name}" ]] || die "create takes one name" 2
+				name="${1}"
+				shift
+				;;
+		esac
+	done
+
+	check_name "${name}"
+	tier_package "${tier}" > /dev/null
+	# pasta and host are refused, not merely undocumented: rootless, pasta
+	# answers ARP for every address and host networking blocks raw sockets.
+	[[ "${network}" == "bridge" || "${network}" == "none" ]] ||
+		die "network must be bridge or none" 2
+	if podman container exists "${PROG}-${name}"
+	then
+		die "instance '${name}' already exists"
+	fi
+
+	# The workspace is relabelled for SELinux (:Z), so it must be a real
+	# directory of its own and never a link to something else.
+	root="$(setting workspace_root "${HOME}/.local/immutablue/kali")"
+	# Only a leading ~ is expanded; ~user is left to fail the check below.
+	# shellcheck disable=SC2088 # matched literally
+	if [[ "${root}" == "~" || "${root}" == "~/"* ]]
+	then
+		root="${HOME}${root:1}"
+	fi
+	root="${root%/}"
+	[[ "${root}" == /* && "${root}" != *:* ]] ||
+		die "workspace_root must be an absolute path without ':'"
+	workspace="${root}/${name}"
+	[[ ! -L "${workspace}" ]] || die "${workspace} is a symlink"
+
+	# With a configurable root this could name any directory. Only one this
+	# tool made, or an empty one, may be chmodded and relabelled.
+	if [[ -e "${workspace}" && ! -f "${workspace}/${KALI_MARKER}" ]]
+	then
+		[[ -d "${workspace}" && -z "$(ls -A -- "${workspace}")" ]] ||
+			die "${workspace} exists and is not a ${PROG} workspace"
+	fi
+
+	cmd_build "${tier}"
+	mkdir -p -- "${workspace}"
+	chmod 0700 -- "${workspace}"
+	# Not rewritten when present: a box could have replaced it with a link.
+	if [[ ! -e "${workspace}/${KALI_MARKER}" && ! -L "${workspace}/${KALI_MARKER}" ]]
+	then
+		: > "${workspace}/${KALI_MARKER}"
+	fi
+
+	# NET_ADMIN as well as NET_RAW: Kali's nmap carries both as file
+	# capabilities and will not start without them. Both apply only inside
+	# the rootless network namespace.
+	args=(
+		--name "${PROG}-${name}"
+		--hostname "kali-${name}"
+		--label "${KALI_LABEL}=${name}"
+		--network "${network}"
+		--cap-add NET_RAW
+		--cap-add NET_ADMIN
+		--security-opt no-new-privileges
+		--init
+		--volume "${workspace}:/work:Z"
+	)
+	if [[ "${tun}" == "true" ]]
+	then
+		# SELinux denies container_t access to the tun device.
+		args+=(--device /dev/net/tun --security-opt label=disable)
+	fi
+	podman create --pull=never "${args[@]}" "${KALI_IMAGE}:${tier}" > /dev/null ||
+		die "creating '${name}' failed"
+	echo "created ${name} (${tier}, ${network}), workspace ${workspace}"
+}
+
+cmd_list () {
+	podman ps --all --filter "label=${KALI_LABEL}" \
+		--format "{{.Label \"${KALI_LABEL}\"}}|{{.Image}}|{{.Status}}" |
+		awk -F'|' 'BEGIN { fmt = "%-24s %-12s %s\n"; printf fmt, "NAME", "TIER", "STATUS" }
+			{ sub(/.*:/, "", $2); printf fmt, $1, $2, $3 }'
+}
+
+# Start an instance and run a command in it, with a terminal when there is one.
+enter () {
+	local name="${1}"
+	local -a flags=(--interactive)
+	shift
+
+	podman start "${PROG}-${name}" > /dev/null || die "starting '${name}' failed"
+	if [[ -t 0 && -t 1 ]]
+	then
+		flags+=(--tty)
+	fi
+	exec podman exec "${flags[@]}" --workdir /work "${PROG}-${name}" "$@"
+}
+
+cmd_run () {
+	local name="${1:-}"
+
+	require_instance "${name}"
+	shift
+	[[ "${1:-}" == "--" ]] || die "usage: ${PROG} run NAME -- COMMAND..." 2
+	shift
+	[[ $# -gt 0 ]] || die "run needs a command" 2
+	enter "${name}" "$@"
+}
+
+cmd_remove () {
+	local name="" yes="false" arg reply=""
+
+	for arg in "$@"
+	do
+		case "${arg}" in
+			-y|--yes) yes="true" ;;
+			-*) die "unknown option '${arg}'" 2 ;;
+			*)
+				[[ -z "${name}" ]] || die "remove takes one name" 2
+				name="${arg}"
+				;;
+		esac
+	done
+	require_instance "${name}"
+	if [[ "${yes}" != "true" ]]
+	then
+		[[ -t 0 ]] || die "refusing to remove '${name}' without --yes"
+		read -r -p "Delete instance '${name}' and everything installed in it? [y/N] " reply
+		[[ "${reply}" == [yY] ]] || die "not removed"
+	fi
+	podman rm --force --time 5 "${PROG}-${name}" > /dev/null
+	echo "removed ${name}; its workspace was kept"
+}
+
+cmd_doctor () {
+	local failed=0 rootless
+
+	rootless="$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" || rootless=""
+	if [[ "${rootless}" == "true" ]]
+	then
+		echo "ok    rootless podman"
+	else
+		echo "FAIL  podman is not running rootless"
+		failed=1
+	fi
+	if [[ -r "${KALI_LIB_DIR}/Containerfile" ]]
+	then
+		echo "ok    Containerfile"
+	else
+		echo "FAIL  ${KALI_LIB_DIR}/Containerfile is missing"
+		failed=1
+	fi
+	if [[ -c /dev/net/tun ]]
+	then
+		echo "ok    /dev/net/tun"
+	else
+		echo "warn  no /dev/net/tun; --tun will not work"
+	fi
+	return "${failed}"
+}
+
+main () {
+	local command="${1:-}"
+
+	case "${command}" in
+		-h|--help|help) usage; return 0 ;;
+		--license) echo "AGPL-3.0-or-later"; return 0 ;;
+		"") usage >&2; return 2 ;;
+	esac
+	shift
+	case "${command}" in
+		tiers|build|update|create|list|shell|run|stop|remove|doctor) ;;
+		*) die "unknown command '${command}' (see --help)" 2 ;;
+	esac
+	# Help is available after a command too, but not from inside `run`'s argv.
+	case "${1:-}" in
+		-h|--help) usage; return 0 ;;
+	esac
+	require_host
+
+	case "${command}" in
+		shell)
+			[[ $# -eq 1 ]] || die "usage: ${PROG} shell NAME" 2
+			require_instance "${1}"
+			enter "${1}" /bin/bash -l
+			;;
+		stop)
+			[[ $# -eq 1 ]] || die "usage: ${PROG} stop NAME" 2
+			require_instance "${1}"
+			podman stop --time 5 "${PROG}-${1}" > /dev/null
+			;;
+		tiers|list|doctor)
+			[[ $# -eq 0 ]] || die "${command} takes no arguments" 2
+			"cmd_${command}"
+			;;
+		*) "cmd_${command}" "$@" ;;
+	esac
+}
+
+main "$@"

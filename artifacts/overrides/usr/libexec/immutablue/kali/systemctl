@@ -1,0 +1,31 @@
+#!/bin/bash
+# systemctl for a Kali instance, which has no systemd: passes service actions
+# to service(8), so tools such as msfdb can start PostgreSQL. Anything else
+# fails rather than pretending to have worked.
+set -euo pipefail
+
+action=""
+units=()
+for arg in "$@"
+do
+	case "${arg}" in
+		-*) ;;
+		*)
+			if [[ -z "${action}" ]]
+			then
+				action="${arg}"
+			else
+				units+=("${arg%.service}")
+			fi
+			;;
+	esac
+done
+case "${action}" in
+	start|stop|restart|reload|status) ;;
+	*) echo "systemctl: '${action}' is not available without systemd" >&2; exit 1 ;;
+esac
+[[ "${#units[@]}" -gt 0 ]] || { echo "systemctl: no unit given" >&2; exit 1; }
+for unit in "${units[@]}"
+do
+	service "${unit}" "${action}"
+done

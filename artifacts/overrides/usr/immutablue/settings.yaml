@@ -76,6 +76,13 @@ services:
     # ignored.
     tailscale_mode: true
 
+  # Kali tools in rootless podman (immutablue-kali).
+  kali:
+    tier: essentials        # essentials | standard | full | everything
+    network: bridge         # bridge | none
+    workspace_root: ~/.local/immutablue/kali  # override in ~/.config/immutablue/settings.yaml
+    base_image: docker.io/kalilinux/kali-rolling:latest
+
   # Windows VMs (immutablue-windows). Instances themselves are written to
   # ~/.config/immutablue/settings.yaml by `immutablue-windows create` and the
   # other commands; edit them there with the CLI (`set`, `share`, `usb`, `app`)

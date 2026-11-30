@@ -329,6 +329,7 @@ with the detail.
 | "Run this every day / at boot / before updates" | `/etc/immutablue/scripts/…` — [`references/automation.md`](references/automation.md) |
 | "Enable VMs" | `immutablue enable_libvirt` — [`references/hardware.md`](references/hardware.md) |
 | "Run Windows" / "flash firmware with a Windows-only tool" / "pass a USB device to Windows" | `immutablue-windows create`, `usb attach --port` — [`references/hardware.md`](references/hardware.md) |
+| "Run Kali" / "pentest tools" / "nmap, Metasploit" | `immutablue-kali create`, `shell`, `run` — [`references/hardware.md`](references/hardware.md) |
 | "Video is stuttering / battery dies in the browser" | VA-API check — [`references/hardware.md`](references/hardware.md) |
 | "Machine hard-locks / reboots by itself" | [`references/crash-capture.md`](references/crash-capture.md) |
 | "Re-run first-boot setup" | `immutablue initial_setup` — [`references/automation.md`](references/automation.md) |

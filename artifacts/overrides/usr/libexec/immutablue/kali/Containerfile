@@ -1,0 +1,22 @@
+# Kali tools image for immutablue-kali, built locally once per tier.
+# TIER_PACKAGE is the Kali metapackage the tier maps to (see the CLI).
+ARG KALI_BASE=docker.io/kalilinux/kali-rolling:latest
+FROM ${KALI_BASE}
+
+ARG TIER_PACKAGE=kali-linux-headless
+ENV LANG=C.UTF-8
+
+# Recommended packages are skipped on purpose: they add roughly 40% for tools
+# that can still be installed per instance with apt.
+RUN export DEBIAN_FRONTEND=noninteractive \
+	&& apt-get update \
+	&& apt-get -y dist-upgrade \
+	&& apt-get install -y --no-install-recommends "${TIER_PACKAGE}" \
+	&& apt-get clean \
+	&& rm -rf /var/lib/apt/lists/*
+
+# After the packages, so a change here does not reinstall them.
+COPY --chmod=0755 systemctl /usr/local/bin/systemctl
+
+WORKDIR /work
+CMD ["sleep", "infinity"]
