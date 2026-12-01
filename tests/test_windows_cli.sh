@@ -62,7 +62,14 @@ case "$1" in
 			ip6tables) exit 0 ;;
 			iptables)
 				if [[ "$2" == "-S" ]]; then
-					cat "${FIX}/iptables"
+					if [[ -n "${SLOW_WRITER:-}" ]]
+					then
+						set -o pipefail
+						"${FIX}/bin/slow-lines" < "${FIX}/iptables"
+					else
+						cat "${FIX}/iptables"
+					fi
+					exit
 				elif [[ "$2" == "-I" ]]; then
 					[[ -n "${IPT_FAIL:-}" ]] && exit 1
 					printf -- '-A FORWARD %s\n' "$*" >> "${FIX}/iptables"
@@ -84,6 +91,36 @@ printf 'sudo %s\n' "$*" >> "${TRACE}"
 # Ownership changes would hit the real /dev/null the fake nodes point at.
 case "$1" in chown|chmod) exit 0 ;; esac
 exec "$@"
+MOCK
+# As root (CI) the CLI runs these itself, without sudo: record them the same
+# way, and keep ownership changes off the real /dev/null here too.
+as_root="sudo "
+if (( EUID == 0 ))
+then
+	as_root="direct "
+	for tool in chown chmod install
+	do
+		cat > "${fix}/bin/${tool}" <<MOCK
+#!/bin/bash
+printf 'direct ${tool} %s\n' "\$*" >> "\${TRACE}"
+case "${tool} \${*: -1}" in
+	"chown \${FIX}/devusb/"*|"chmod \${FIX}/devusb/"*) exit 0 ;;
+esac
+exec "$(type -P "${tool}")" "\$@"
+MOCK
+	done
+fi
+# yq and the iptables listing can be slowed down to a line at a time
+# (SLOW_WRITER), so that a reader which stops at its first match leaves them
+# writing to a closed pipe.
+cat > "${fix}/bin/slow-lines" <<'MOCK'
+#!/bin/bash
+while IFS= read -r line; do printf '%s\n' "${line}" 2>/dev/null || exit 141; sleep 0.05; done
+MOCK
+cat > "${fix}/bin/yq" <<MOCK
+#!/bin/bash
+set -o pipefail
+if [[ -n "\${SLOW_WRITER:-}" && "\$*" == *@tsv* ]]; then "$(type -P yq)" "\$@" | "\${FIX}/bin/slow-lines"; else exec "$(type -P yq)" "\$@"; fi
 MOCK
 # socat: record what was sent to the monitor and answer like HMP.
 cat > "${fix}/bin/socat" <<'MOCK'
@@ -138,7 +175,7 @@ mkdir -p "${fix}/home/Projects" "${fix}/home/Firmware" "${fix}/home/with:colon"
 run () {
 	env -i PATH="${fix}/bin:/usr/bin:/bin" HOME="${fix}/home" LANG=en_US.UTF-8 \
 		TRACE="${fix}/trace" FIX="${fix}" \
-		IPT_FAIL="${IPT_FAIL:-}" MONITOR_FAIL="${MONITOR_FAIL:-}" \
+		SLOW_WRITER="${SLOW_WRITER:-}" IPT_FAIL="${IPT_FAIL:-}" MONITOR_FAIL="${MONITOR_FAIL:-}" \
 		IMMUTABLUE_WINDOWS_SETTINGS_CASCADE="${fix}/home/.config/immutablue/settings.yaml" \
 		IMMUTABLUE_WINDOWS_RUNTIME_DIR="${fix}/runtime" \
 		IMMUTABLUE_WINDOWS_UDEV_ETC="${fix}/etc-udev" \
@@ -257,7 +294,7 @@ expect_in 'create: permanent usb in ARGUMENTS' 'usb-host,bus=xhci.0,id=imb-p3-2,
 : > "${fix}/trace"
 expect_exit 'remove extra' 0 run -i extra remove --yes
 [[ ! -e "${fix}/etc-udev/70-immutablue-windows-extra.rules" ]] && ok 'remove deletes the udev rule' || bad 'remove deletes the udev rule'
-expect_in 'remove gives the node back to root' "sudo chown root:root -- ${fix}/devusb/003/005" "$(cat "${fix}/trace")"
+expect_in 'remove gives the node back to root' "${as_root}chown root:root -- ${fix}/devusb/003/005" "$(cat "${fix}/trace")"
 
 # ---------------------------------------------------------------- set
 
@@ -328,7 +365,7 @@ expect_in 'rule is for usb devices only' 'ENV{DEVTYPE}=="usb_device"' "${rule}"
 expect_in 'permanent port in ARGUMENTS' 'usb-host,bus=xhci.0,id=imb-p3-2,hostbus=3,hostport=2' "$(quadlet tools)"
 expect_in 'udev reloaded' 'udevadm control --reload' "$(cat "${fix}/trace")"
 expect_in 'udev re-triggered' 'udevadm trigger --action=change --subsystem-match=usb' "$(cat "${fix}/trace")"
-expect_in 'rule written through sudo' 'sudo install -D -m 0644' "$(cat "${fix}/trace")"
+expect_in 'rule written as root' "${as_root}install -D -m 0644" "$(cat "${fix}/trace")"
 expect_not_in 'no hotplug while stopped' 'device_add' "$(cat "${fix}/trace")"
 
 expect_exit 'permanent attach by id' 0 run -i tools usb attach --id 046D:C52B --permanent
@@ -336,6 +373,8 @@ expect_in 'id rule' 'ATTR{idVendor}=="046d", ATTR{idProduct}=="c52b"' "$(cat "${
 expect_in 'id in ARGUMENTS' 'id=imb-i046d_c52b,vendorid=0x046d,productid=0xc52b' "$(quadlet tools)"
 expect_exit 'attach is idempotent' 0 run -i tools usb attach --port 3-2 --permanent
 if [[ "$(setting tools 'usb | length')" == "2" ]]; then ok 'no duplicate usb entries'; else bad 'no duplicate usb entries' "$(setting tools usb)"; fi
+SLOW_WRITER=1 expect_exit 'attach with a slow config reader' 0 run -i tools usb attach --port 3-2 --permanent
+if [[ "$(setting tools 'usb | length')" == "2" ]]; then ok 'slow reader: no duplicate usb entries'; else bad 'slow reader: no duplicate usb entries' "$(setting tools usb)"; fi
 
 expect_exit 'temporary attach needs a running instance' 1 run -i flasher usb attach --port 3-2
 expect_exit 'invalid port refused' 2 run -i tools usb attach --port '3-2;reboot' --permanent
@@ -378,14 +417,18 @@ expect_not_in 'failed hotplug not recorded' '3-2' "$(cat "${fix}/runtime/flasher
 [[ ! -e "${fix}/run-udev/70-immutablue-windows-flasher.rules" ]] && ok 'failed hotplug leaves no rule' || bad 'failed hotplug leaves no rule'
 set_state flasher stopped
 
-expect_exit 'detach permanent port removes config' 0 run -i tools usb detach --port 3-2 --permanent
+SLOW_WRITER=1 expect_exit 'detach permanent port removes config (slow reader)' 0 run -i tools usb detach --port 3-2 --permanent
 expect_not_in 'port gone from ARGUMENTS' 'imb-p3-2' "$(quadlet tools)"
 : > "${fix}/trace"
 expect_exit 'detach last permanent' 0 run -i tools usb detach --id 046d:c52b --permanent
-expect_in 'last grant gone: node back to root' "sudo chown root:root -- ${fix}/devusb/003/005" "$(cat "${fix}/trace")"
+expect_in 'last grant gone: node back to root' "${as_root}chown root:root -- ${fix}/devusb/003/005" "$(cat "${fix}/trace")"
 [[ ! -e "${fix}/etc-udev/70-immutablue-windows-tools.rules" ]] && ok 'rule file removed with the last device' || bad 'rule file removed with the last device'
 
 # ---------------------------------------------------------------- isolation hook
+
+# No pipeline may end in a grep that stops early: see win_grep_all.
+early="$(grep -nE '\|[[:space:]]*grep +(-[a-zA-Z]+ +)*-[a-zA-Z]*[qm]' "${cli}")"
+if [[ -z "${early}" ]]; then ok 'no early-exit grep in a pipeline'; else bad 'no early-exit grep in a pipeline' "${early}"; fi
 
 : > "${fix}/trace"
 : > "${fix}/iptables"
@@ -394,6 +437,10 @@ expect_in 'isolate drops new forwarded connections' 'iptables -I FORWARD 1 -i do
 : > "${fix}/trace"
 expect_exit 'isolate is idempotent' 0 run _isolate flasher
 expect_not_in 'no second rule' 'iptables -I' "$(cat "${fix}/trace")"
+printf -- '-A FORWARD -j %s\n' A B C >> "${fix}/iptables"
+: > "${fix}/trace"
+SLOW_WRITER=1 expect_exit 'isolate with a slow rule listing' 0 run _isolate flasher
+expect_not_in 'slow listing: no second rule' 'iptables -I' "$(cat "${fix}/trace")"
 : > "${fix}/iptables"
 IPT_FAIL=1 expect_exit 'isolate fails closed' 1 run _isolate flasher
 expect_exit 'isolate rejects bad names' 2 run _isolate 'x;y'
@@ -456,10 +503,15 @@ expect_exit 'snapshot create' 0 run -i tools snapshot create s1 --note 'first on
 expect_in 'snapshot records the note' 'first one' "$(yq -r '.note' "${snaps}/s1/snapshot.yaml")"
 expect_in 'snapshot records kind cold' 'cold' "$(yq -r '.kind' "${snaps}/s1/snapshot.yaml")"
 expect_in 'snapshot records the disk size' '96G' "$(yq -r '.disk' "${snaps}/s1/snapshot.yaml")"
-case "$(stat -f -c %T "${fix}")" in
-	btrfs|xfs) expect_in 'snapshot is a reflink here' 'reflink' "$(yq -r '.copy' "${snaps}/s1/snapshot.yaml")" ;;
-	*) expect_in 'snapshot falls back to a full copy here' 'full' "$(yq -r '.copy' "${snaps}/s1/snapshot.yaml")" ;;
-esac
+# Ask the filesystem rather than go by its name: overlayfs (CI) reflinks when
+# the filesystem below it does, and XFS can be made without reflinks.
+if cp --reflink=always -- "${st}/data.img" "${fix}/reflink-probe" 2>/dev/null
+then
+	expect_in 'snapshot is a reflink here' 'reflink' "$(yq -r '.copy' "${snaps}/s1/snapshot.yaml")"
+else
+	expect_in 'snapshot falls back to a full copy here' 'full' "$(yq -r '.copy' "${snaps}/s1/snapshot.yaml")"
+fi
+rm -f -- "${fix}/reflink-probe"
 expect_exit 'duplicate snapshot refused' 1 run -i tools snapshot create s1 --yes
 expect_exit 'snapshot without a name' 0 run -i tools snapshot create --yes
 expect_exit 'two unnamed snapshots in one second' 0 run -i tools snapshot create --yes

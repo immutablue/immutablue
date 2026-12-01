@@ -690,7 +690,7 @@ win_port_listening () {
 
 	if command -v ss > /dev/null 2>&1
 	then
-		ss -Hltn "sport = :${port}" 2>/dev/null | grep -q .
+		ss -Hltn "sport = :${port}" 2>/dev/null | win_grep_all .
 		return
 	fi
 	return 1
@@ -1130,6 +1130,16 @@ win_usb_render_rules () {
 		printf '# imb %s %s\n' "${match}" "${value}"
 		win_usb_rule_line "${match}" "${value}" "${user}"
 	done < <(if [[ "${scope}" == "permanent" ]]; then win_usb_permanent "${name}"; else win_usb_temporary "${name}"; fi)
+}
+
+# win_grep_all:
+# @...: grep options and pattern
+#
+# grep -q for the end of a pipeline: it reads all of its input. grep -q exits
+# at the first match, the command feeding it can then die of SIGPIPE, and
+# under pipefail that turns a match into a miss.
+win_grep_all () {
+	grep "$@" > /dev/null
 }
 
 # win_sudo:
@@ -1796,7 +1806,7 @@ EOF
 # win_isolation_rule_present:
 # @container: container name
 win_isolation_rule_present () {
-	podman exec "${1}" iptables -S FORWARD 2>/dev/null | grep -q 'IMMUTABLUE_ISOLATE'
+	podman exec "${1}" iptables -S FORWARD 2>/dev/null | win_grep_all 'IMMUTABLUE_ISOLATE'
 }
 
 # cmd__isolate:
@@ -1885,7 +1895,7 @@ win_freerdp () {
 	do
 		if command -v "${candidate}" > /dev/null 2>&1
 		then
-			if "${candidate}" --version 2>/dev/null | grep -qE 'version 3\.'
+			if "${candidate}" --version 2>/dev/null | win_grep_all -E 'version 3\.'
 			then
 				printf '%s\n' "${candidate}"
 				return 0
@@ -4075,7 +4085,7 @@ cmd_share_remove () {
 		sname="$(win_pick "Share to remove from ${name}" "" "" "${entries[@]}")" || win_die "cancelled"
 	fi
 	valid_share_name "${sname}" || win_usage_die "invalid share name '${sname}'"
-	win_shares "${name}" | cut -f1 | grep -qxF -- "${sname}" || win_die "'${name}' has no share named '${sname}'"
+	win_shares "${name}" | cut -f1 | win_grep_all -xF -- "${sname}" || win_die "'${name}' has no share named '${sname}'"
 	N="${name}" SN="${sname}" win_cfg_edit 'del(.services.windows.instances[strenv(N)].shares[] | select(.name == strenv(SN)))'
 	win_ok "${name}: share '${sname}' removed (the host folder is untouched)"
 	win_apply_and_offer_restart "${name}"
@@ -4126,7 +4136,7 @@ cmd_app_add () {
 	win_resolve_instance
 	name="${RESOLVED_INSTANCE}"
 	win_lock
-	win_apps "${name}" | cut -f1 | grep -qxF -- "${app}" && win_die "'${name}' already has an app named '${app}'"
+	win_apps "${name}" | cut -f1 | win_grep_all -xF -- "${app}" && win_die "'${name}' already has an app named '${app}'"
 	N="${name}" A="${app}" E="${exe}" G="${args}" \
 		win_cfg_edit '.services.windows.instances[strenv(N)].apps += [{"name": strenv(A), "exe": strenv(E), "args": strenv(G)}]'
 	win_write_desktop_entry "${name}"
@@ -4148,7 +4158,7 @@ cmd_app_remove () {
 		(( ${#entries[@]} > 0 )) || win_die "'${name}' has no apps"
 		app="$(win_pick "App to remove from ${name}" "" "" "${entries[@]}")" || win_die "cancelled"
 	fi
-	win_apps "${name}" | cut -f1 | grep -qxF -- "${app}" || win_die "'${name}' has no app named '${app}'"
+	win_apps "${name}" | cut -f1 | win_grep_all -xF -- "${app}" || win_die "'${name}' has no app named '${app}'"
 	N="${name}" A="${app}" win_cfg_edit 'del(.services.windows.instances[strenv(N)].apps[] | select(.name == strenv(A)))'
 	win_write_desktop_entry "${name}"
 	win_ok "${name}: app '${app}' removed"
@@ -4455,14 +4465,14 @@ cmd_usb_attach () {
 		value="${arg#*$'\t'}"
 		if [[ "${permanent}" == "true" ]]
 		then
-			if ! win_usb_permanent "${name}" | grep -qxF -- "${match}"$'\t'"${value}"
+			if ! win_usb_permanent "${name}" | win_grep_all -xF -- "${match}"$'\t'"${value}"
 			then
 				N="${name}" M="${match}" V="${value}" NOTE="${note}" \
 					win_cfg_edit '.services.windows.instances[strenv(N)].usb += [{"match": strenv(M), "value": strenv(V), "note": strenv(NOTE)}]'
 			fi
 		else
 			mkdir -p "$(win_run_dir "${name}")"
-			if ! win_usb_temporary "${name}" | grep -qxF -- "${match}"$'\t'"${value}"
+			if ! win_usb_temporary "${name}" | win_grep_all -xF -- "${match}"$'\t'"${value}"
 			then
 				printf '%s\t%s\n' "${match}" "${value}" >> "$(win_temp_usb_file "${name}")"
 			fi
@@ -4557,13 +4567,13 @@ cmd_usb_detach () {
 		valid_usb_id "${value}" || win_usage_die "invalid id '${value}'"
 	fi
 
-	win_usb_permanent "${name}" | grep -qxF -- "${match}"$'\t'"${value}" && was_permanent="true"
-	win_usb_temporary "${name}" | grep -qxF -- "${match}"$'\t'"${value}" && was_temporary="true"
+	win_usb_permanent "${name}" | win_grep_all -xF -- "${match}"$'\t'"${value}" && was_permanent="true"
+	win_usb_temporary "${name}" | win_grep_all -xF -- "${match}"$'\t'"${value}" && was_temporary="true"
 	[[ "${was_permanent}" == "true" || "${was_temporary}" == "true" ]] || win_die "${match} ${value} is not attached to '${name}'"
 
 	if win_is_running "${name}"
 	then
-		if win_usb_qemu_attached "${name}" | grep -qxF -- "$(win_usb_qemu_id "${match}" "${value}")"
+		if win_usb_qemu_attached "${name}" | win_grep_all -xF -- "$(win_usb_qemu_id "${match}" "${value}")"
 		then
 			win_usb_unplug "${name}" "${match}" "${value}" || win_warn "QEMU did not release the device cleanly"
 		fi
