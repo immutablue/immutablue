@@ -10,7 +10,7 @@ esac
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." > /dev/null && pwd)"
 cd "$repo_dir"
 
-# The image build jobs invoke the suite as `make ZFS=1 test`, and Make exports
+# The image build jobs invoke the suite as `make LTS=1 test`, and Make exports
 # command-line assignments into every recipe's environment as well as into
 # MAKEFLAGS. Both channels leak into the Make instances evaluated below and
 # silently rewrite the variables under test. Scrub the environment so these

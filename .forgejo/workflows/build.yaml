@@ -1,7 +1,8 @@
 # build.yaml - Forgejo CI workflow
 #
 # Builds the deps container, then builds and pushes the
-# immutablue image (ZFS-enabled once ZFS_ARG is restored) on every push to master.
+# immutablue image on every push to master. It ships without ZFS: OpenZFS lags
+# Fedora's kernel, so ZFS comes with the LTS kernel builds (daily-build.yaml).
 #
 # Required secrets:
 #   QUAY_USER     - quay.io username
@@ -17,12 +18,6 @@ on:
   push:
     branches:
       - master
-
-env:
-  # ZFS is off until OpenZFS publishes a Fedora 45 repo (see zfs_rpm_url in
-  # packages.yaml); the image is built without it. Swap the lines back then.
-  ZFS_ARG: ""
-  # ZFS_ARG: "ZFS=1"
 
 jobs:
   build:
@@ -68,19 +63,19 @@ jobs:
         run: make clean-deps
 
       - name: Pre-test (shellcheck)
-        run: make ${{ env.ZFS_ARG }} pre_test
+        run: make pre_test
 
       - name: Build image
-        run: make ${{ env.ZFS_ARG }} SKIP_TEST=1 build
+        run: make SKIP_TEST=1 build
 
       - name: Test image
-        run: make ${{ env.ZFS_ARG }} test
+        run: make test
 
       - name: Push image
-        run: make ${{ env.ZFS_ARG }} push
+        run: make push
 
       - name: Clean up images
-        run: make ${{ env.ZFS_ARG }} clean-build
+        run: make clean-build
 
       - name: Trigger hyacinth-macaw build
         env:

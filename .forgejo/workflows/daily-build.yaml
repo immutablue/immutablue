@@ -143,19 +143,18 @@ jobs:
         version_arg:
           - ""
           - "VERSION=44"
-        # ZFS/TRUEBLUE variants are built for 44 only: OpenZFS has not
-        # published a Fedora 45 repo yet (see zfs_rpm_url in packages.yaml).
-        # Uncomment the 45 entries once it has. Until then 45's plain image
-        # (normally the ZFS=1 build, which keeps the same tag) is built
-        # without ZFS by the first entry; drop it when ZFS=1 comes back.
+        # ZFS is built with the LTS kernel only (LTS=1 and TRUEBLUE=1): OpenZFS
+        # lags Fedora's own kernel, so the plain images ship without it.
+        # TRUEBLUE is built for 44 only: OpenZFS has not published a Fedora 45
+        # repo yet (see zfs_rpm_url in packages.yaml), and LTS=1 on 45 goes
+        # without ZFS until then. Uncomment the 45 entries once it has.
         include:
           - { variant: "", version_arg: "" }
-          - { variant: "ZFS=1", version_arg: "VERSION=44" }
+          - { variant: "", version_arg: "VERSION=44" }
           - { variant: "TRUEBLUE=1", version_arg: "VERSION=44" }
           - { variant: "KUBERBLUE=1 TRUEBLUE=1", version_arg: "VERSION=44" }
           - { variant: "NUCLEUS=1 TRUEBLUE=1", version_arg: "VERSION=44" }
           - { variant: "NUCLEUS=1 KUBERBLUE=1 TRUEBLUE=1", version_arg: "VERSION=44" }
-          # - { variant: "ZFS=1", version_arg: "" }
           # - { variant: "TRUEBLUE=1", version_arg: "" }
           # - { variant: "KUBERBLUE=1 TRUEBLUE=1", version_arg: "" }
           # - { variant: "NUCLEUS=1 TRUEBLUE=1", version_arg: "" }
