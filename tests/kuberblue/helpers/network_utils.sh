@@ -61,7 +61,7 @@ function test_pod_connectivity() {
         --namespace="$source_namespace" --labels="test=kuberblue,role=source" \
         -- sh -c "ping -c 3 $target_ip" 2>&1 || echo "FAILED")
     
-    if echo "$connectivity_result" | grep -q "3 packets transmitted, 3 received"; then
+    if echo "$connectivity_result" | grep "3 packets transmitted, 3 received" > /dev/null; then
         echo "Pod-to-pod connectivity test PASSED"
         return 0
     else
@@ -142,7 +142,7 @@ EOF
         --namespace="$namespace" --labels="test=kuberblue" \
         -- sh -c "nslookup $test_service" 2>&1 || echo "FAILED")
     
-    if echo "$dns_test_result" | grep -q "Name:.*$test_service"; then
+    if echo "$dns_test_result" | grep "Name:.*$test_service" > /dev/null; then
         echo "Service discovery test PASSED"
         return 0
     else
@@ -190,7 +190,7 @@ function test_ingress_functionality() {
         --namespace="$namespace" --labels="test=kuberblue" \
         -- sh -c "wget -q -O- http://$ingress_ip/ --timeout=10" 2>&1 || echo "FAILED")
     
-    if echo "$http_response" | grep -q "$expected_response"; then
+    if echo "$http_response" | grep "$expected_response" > /dev/null; then
         echo "Ingress functionality test PASSED"
         return 0
     else
@@ -312,7 +312,7 @@ function test_cluster_dns() {
         --labels="test=kuberblue" \
         -- sh -c "nslookup kubernetes.default" 2>&1 || echo "FAILED")
     
-    if echo "$dns_test_result" | grep -q "kubernetes.default"; then
+    if echo "$dns_test_result" | grep "kubernetes.default" > /dev/null; then
         echo "Cluster DNS test PASSED"
         return 0
     else

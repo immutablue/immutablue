@@ -270,7 +270,7 @@ EOF
         --namespace="$test_namespace" --labels="test=kuberblue" \
         -- psql -h postgres -U postgres -d testdb -c "SELECT 1;" 2>&1 || echo "FAILED")
     
-    if echo "$db_test_result" | grep -q "1 row"; then
+    if echo "$db_test_result" | grep "1 row" > /dev/null; then
         echo "Database connectivity test PASSED"
     else
         echo "WARNING: Database connectivity test failed - this may be expected without proper credentials"

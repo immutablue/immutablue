@@ -656,7 +656,7 @@ function test_bootc_fallback() {
         
         echo "$valid_tests"
         
-        if echo "$valid_tests" | grep -q "VALID_COUNT: [1-9]"; then
+        if echo "$valid_tests" | grep "VALID_COUNT: [1-9]" > /dev/null; then
           echo "INFO: Found valid chainsaw tests with proper metadata"
         else
           echo "WARN: No valid chainsaw tests found (metadata validation failed)"

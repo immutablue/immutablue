@@ -166,6 +166,7 @@ parse_args () {
 validate () {
     local disk
     local need
+    local mounts
 
     [[ ${EUID} -eq 0 ]] || { log "must run as root"; exit 2; }
     [[ ${#DISKS[@]} -gt 0 ]] || { show_help >&2; exit 2; }
@@ -193,7 +194,13 @@ validate () {
     for disk in "${DISKS[@]}"
     do
         [[ -b "${disk}" ]] || { log "${disk} is not a block device"; exit 2; }
-        if lsblk -nro MOUNTPOINTS "${disk}" | grep -q .
+        # A listing that fails must refuse the disk, not clear it.
+        if ! mounts="$(lsblk -nro MOUNTPOINTS "${disk}")"
+        then
+            log "cannot tell whether ${disk} is in use"
+            exit 2
+        fi
+        if [[ "${mounts}" == *[![:space:]]* ]]
         then
             log "${disk} has mounted filesystems"
             exit 2

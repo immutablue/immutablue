@@ -316,7 +316,7 @@ main() {
             local n
             for n in "${selected[@]}"
             do
-                printf '%s\n' "${known}" | grep -qx "${n}" || unknown+=("${n}")
+                printf '%s\n' "${known}" | grep -x "${n}" > /dev/null || unknown+=("${n}")
             done
 
             if [[ ${#unknown[@]} -gt 0 ]]

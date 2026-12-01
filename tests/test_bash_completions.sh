@@ -54,7 +54,7 @@ offered () {
 offers () {
 	local want="${1}"
 	shift
-	offered "$@" | grep -qxF -- "${want}"
+	offered "$@" | grep -xF -- "${want}" > /dev/null
 }
 
 loads_silently () {

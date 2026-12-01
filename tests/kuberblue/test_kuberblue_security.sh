@@ -81,7 +81,7 @@ EOF
     local access_test_result
     access_test_result=$(kubectl exec rbac-test-pod -n "$test_namespace" -- kubectl get secrets 2>&1 || echo "FORBIDDEN")
     
-    if echo "$access_test_result" | grep -q "forbidden"; then
+    if echo "$access_test_result" | grep "forbidden" > /dev/null; then
         echo "Default service account restrictions test PASSED"
     else
         echo "WARNING: Default service account may have excessive permissions"
@@ -142,7 +142,7 @@ function test_network_policies() {
     fi
     
     # Check if network policies are supported
-    if ! kubectl api-resources | grep -q networkpolicies; then
+    if ! kubectl api-resources | grep networkpolicies > /dev/null; then
         echo "SKIP: NetworkPolicies not supported in this cluster"
         return 0
     fi
@@ -262,7 +262,7 @@ EOF
         echo "Denied pod result: $denied_result"
         
         # Note: Actual enforcement depends on CNI plugin support
-        if echo "$allowed_result" | grep -q "succeeded\|open"; then
+        if echo "$allowed_result" | grep "succeeded\|open" > /dev/null; then
             echo "Network policy allowed traffic test PASSED"
         else
             echo "INFO: Network policy allowed traffic test inconclusive"

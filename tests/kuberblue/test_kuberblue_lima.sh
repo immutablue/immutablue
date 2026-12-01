@@ -110,7 +110,7 @@ fi
 check_pass "Lima config found"
 
 # Stop and delete any existing instance
-if limactl list 2>/dev/null | grep -q "${LIMA_INSTANCE}"; then
+if limactl list 2>/dev/null | grep "${LIMA_INSTANCE}" > /dev/null; then
     echo "  Removing stale Lima instance..."
     limactl stop "${LIMA_INSTANCE}" 2>/dev/null || true
     limactl delete "${LIMA_INSTANCE}" 2>/dev/null || true
@@ -126,7 +126,7 @@ if ! limactl start --name "${LIMA_INSTANCE}" "${LIMA_CONFIG}" 2>&1 | tail -5; th
     exit 1
 fi
 
-if limactl list 2>/dev/null | grep -q "${LIMA_INSTANCE}.*Running"; then
+if limactl list 2>/dev/null | grep "${LIMA_INSTANCE}.*Running" > /dev/null; then
     check_pass "Lima VM running"
 else
     check_fail "Lima VM not in Running state"
@@ -148,7 +148,7 @@ fi
 
 # Check crio is using the correct binary path (via drop-in)
 CRIO_EXEC=$(vm_sudo systemctl cat crio 2>/dev/null | grep "^ExecStart=" | tail -1)
-if echo "${CRIO_EXEC}" | grep -q "/usr/bin/crio"; then
+if echo "${CRIO_EXEC}" | grep "/usr/bin/crio" > /dev/null; then
     check_pass "crio ExecStart uses /usr/bin/crio"
 else
     check_warn "crio ExecStart may be wrong: ${CRIO_EXEC}"
@@ -240,7 +240,7 @@ else
 fi
 
 # Check CoreDNS specifically
-if vm_sudo kubectl get pods -n kube-system --no-headers 2>/dev/null | grep -q "coredns.*Running"; then
+if vm_sudo kubectl get pods -n kube-system --no-headers 2>/dev/null | grep "coredns.*Running" > /dev/null; then
     check_pass "CoreDNS is Running"
 else
     check_warn "CoreDNS not yet Running"
@@ -277,7 +277,7 @@ echo "=== Phase 6: kuberblue status ==="
 STATUS_OUTPUT=$(vm_sudo kuberblue status 2>&1 || true)
 echo "${STATUS_OUTPUT}"
 
-if echo "${STATUS_OUTPUT}" | grep -q "control-plane\|Running\|Ready"; then
+if echo "${STATUS_OUTPUT}" | grep "control-plane\|Running\|Ready" > /dev/null; then
     check_pass "kuberblue status output looks healthy"
 else
     check_warn "kuberblue status output unexpected"

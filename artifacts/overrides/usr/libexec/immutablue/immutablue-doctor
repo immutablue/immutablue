@@ -384,7 +384,7 @@ check_flatpak() {
         print_pass "Flatpak installed"
         
         # Check if Flathub is configured
-        if flatpak remote-list 2>/dev/null | grep -q flathub; then
+        if flatpak remote-list 2>/dev/null | grep flathub > /dev/null; then
             print_pass "Flathub remote configured"
         else
             print_warn "Flathub not configured" "Run 'flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo'"

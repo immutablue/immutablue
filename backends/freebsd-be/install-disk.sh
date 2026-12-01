@@ -145,6 +145,7 @@ cleanup() {
         zpool export "${POOL}" || zpool export -f "${POOL}" || true
     fi
     local prov
+    local mounts
     for prov in "${GELI_ATTACHED[@]}"
     do
         geli detach "${prov}" > /dev/null 2>&1 || true
@@ -153,7 +154,8 @@ cleanup() {
     then
         rm -f "${KEYFILE}"
     fi
-    if [[ -n "${ALTROOT}" ]] && [[ -d "${ALTROOT}" ]] && ! mount | grep -q " on ${ALTROOT}"
+    if [[ -n "${ALTROOT}" ]] && [[ -d "${ALTROOT}" ]] && mounts="$(mount)" \
+        && [[ "${mounts}" != *" on ${ALTROOT}"* ]]
     then
         rmdir "${ALTROOT}" 2>/dev/null || true
     fi
@@ -203,29 +205,39 @@ layout_min_disks() {
 
 
 # Check that a disk can be wiped: a whole disk, in no imported pool, nothing
-# of it mounted.
+# of it mounted. Each listing is read whole before it is searched: 'cmd | grep
+# -q' under pipefail reads a match as a miss when cmd is still writing, and a
+# listing that fails must refuse the disk rather than clear it.
 #
 # param $1: disk name (ada0, nda1, vtbd2, ...)
 # returns: 0 when usable, 2 (with a message) when not
 check_disk() {
     local disk="$1"
+    local pools
+    local mounts
+    local swaps
 
     if ! geom disk list "${disk}" > /dev/null 2>&1
     then
         log "${disk} is not a disk (see 'geom disk list')"
         return 2
     fi
-    if zpool status 2>/dev/null | grep -qE "^[[:space:]]+${disk}(p[0-9]+)?(\.eli)?[[:space:]]"
+    if ! pools="$(zpool status)" || ! mounts="$(mount)" || ! swaps="$(swapctl -l)"
+    then
+        log "cannot tell whether ${disk} is in use; refusing"
+        return 2
+    fi
+    if grep -qE "^[[:space:]]+${disk}(p[0-9]+)?(\.eli)?[[:space:]]" <<< "${pools}"
     then
         log "${disk} belongs to an imported pool; refusing"
         return 2
     fi
-    if mount | grep -qE "^/dev/${disk}(p[0-9]+)? "
+    if grep -qE "^/dev/${disk}(p[0-9]+)? " <<< "${mounts}"
     then
         log "${disk} has mounted partitions; refusing"
         return 2
     fi
-    if swapctl -l 2>/dev/null | grep -qE "^/dev/${disk}p[0-9]+"
+    if grep -qE "^/dev/${disk}p[0-9]+" <<< "${swaps}"
     then
         log "${disk} has active swap; refusing"
         return 2

@@ -119,7 +119,7 @@ ai_setup:
     # than the submodule in the repo. --setup is recent enough for that to bite,
     # and the bare failure ("Unknown option --setup") explains nothing. Probe for
     # it and say what is actually wrong.
-    if ! ai --help 2>&1 | grep -q -- '--setup'
+    if ! ai --help 2>&1 | grep -- '--setup' > /dev/null
     then
         echo "This image's 'ai' predates --setup." >&2
         echo >&2
@@ -171,7 +171,7 @@ ai_defaults:
         printf '  %-22s %s\n' "ai-tui" "$(command -v ai-tui)"
         # The crash analysis pipes its prompt in, which older builds reject.
         printf '  %-22s %s\n' "piped prompt" \
-            "$(ai-tui --help 2>&1 | grep -qi 'piped prompt' && echo 'supported' || echo 'NOT supported -- rebuild deps')"
+            "$(ai-tui --help 2>&1 | grep -i 'piped prompt' > /dev/null && echo 'supported' || echo 'NOT supported -- rebuild deps')"
     else
         echo "  'ai-tui' is not installed"
     fi

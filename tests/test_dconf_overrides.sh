@@ -25,7 +25,7 @@ do
     while read -r entry
     do
         [[ -n "$entry" ]] || continue
-        entries "$keyfile" | grep -Fxq "$entry" \
+        entries "$keyfile" | grep -Fx "$entry" > /dev/null \
             || fail "${keyfile#"$root"/} drops shared custom keybinding $entry"
     done < <(entries "$shared")
     # Every listed binding has its own section.

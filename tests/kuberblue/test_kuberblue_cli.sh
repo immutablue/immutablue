@@ -85,7 +85,7 @@ function test_cli_status_no_crash() {
             echo "FAIL: kube_status.sh not found"
             exit 1
         fi
-    ' 2>&1 | grep -q "STATUS_SCRIPT_EXECUTED"; then
+    ' 2>&1 | grep "STATUS_SCRIPT_EXECUTED" > /dev/null; then
         echo "PASS: kuberblue status does not crash"
         return 0
     else
@@ -104,7 +104,7 @@ function test_cli_doctor_no_crash() {
             echo "FAIL: kube_doctor.sh not found"
             exit 1
         fi
-    ' 2>&1 | grep -q "DOCTOR_SCRIPT_EXECUTED"; then
+    ' 2>&1 | grep "DOCTOR_SCRIPT_EXECUTED" > /dev/null; then
         echo "PASS: kuberblue doctor does not crash"
         return 0
     else
@@ -121,7 +121,7 @@ function test_cli_override_list() {
 
         # Should list the 5 config files
         for file in cluster.yaml cni.yaml security.yaml gitops.yaml packages.yaml; do
-            if ! echo "$OUTPUT" | grep -q "$file"; then
+            if ! echo "$OUTPUT" | grep "$file" > /dev/null; then
                 echo "FAIL: override list does not show $file"
                 echo "Output was: $OUTPUT"
                 exit 1

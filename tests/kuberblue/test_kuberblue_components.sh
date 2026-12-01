@@ -83,7 +83,7 @@ function test_just_commands() {
     
     for cmd in "${expected_commands[@]}"; do
         echo "Checking if just command '$cmd' is defined"
-        if ! podman_run "$IMAGE" just --justfile="$kuberblue_justfile" --summary | grep -q "$cmd"; then
+        if ! podman_run "$IMAGE" just --justfile="$kuberblue_justfile" --summary | grep "$cmd" > /dev/null; then
             echo "WARNING: Just command '$cmd' not found in justfile"
             # Don't fail the test as some commands might be conditional
         else

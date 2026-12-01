@@ -135,7 +135,7 @@ function deploy_and_validate_helm_chart() {
     fi
     
     # Validate deployment status
-    if ! helm status "$release_name" -n "$namespace" | grep -q "STATUS: deployed"; then
+    if ! helm status "$release_name" -n "$namespace" | grep "STATUS: deployed" > /dev/null; then
         echo "ERROR: Helm release is not in deployed state"
         helm status "$release_name" -n "$namespace"
         return 1
@@ -317,7 +317,7 @@ function cleanup_helm_release() {
     
     echo "Cleaning up Helm release '$release_name' in namespace '$namespace'"
     
-    if helm list -n "$namespace" | grep -q "$release_name"; then
+    if helm list -n "$namespace" | grep "$release_name" > /dev/null; then
         if ! helm uninstall "$release_name" -n "$namespace"; then
             echo "ERROR: Failed to uninstall Helm release '$release_name'"
             return 1

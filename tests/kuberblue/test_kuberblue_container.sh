@@ -42,7 +42,7 @@ OUTPUT=$(podman run --rm \
 
 echo "$OUTPUT"
 
-if echo "$OUTPUT" | grep -q "PASS: All kuberblue container checks passed"; then
+if echo "$OUTPUT" | grep "PASS: All kuberblue container checks passed" > /dev/null; then
   echo "All Kuberblue container tests PASSED!"
   exit 0
 else

@@ -352,7 +352,7 @@ cmd_analyze() {
     # ai-tui rejects a pipe outright ("stdin is not a terminal"), which would
     # look like this tool being broken. Fall back to `ai`, which has always
     # taken stdin: no session, but a real answer.
-    if ! ai-tui --help 2>&1 | grep -qi 'piped prompt'
+    if ! ai-tui --help 2>&1 | grep -i 'piped prompt' > /dev/null
     then
         echo "NOTE: this image's ai-tui predates piped prompts, so there is no"
         echo "      interactive session. Falling back to a one-shot answer."

@@ -107,7 +107,7 @@ function test_pod_to_pod_connectivity() {
     ping_result=$(kubectl exec network-test-source -n "$namespace" -- \
         ping -c 3 -W 5 "$target_ip" 2>&1 || echo "FAILED")
     
-    if echo "$ping_result" | grep -q "3 packets transmitted, 3 received"; then
+    if echo "$ping_result" | grep "3 packets transmitted, 3 received" > /dev/null; then
         echo "Pod-to-pod ping test PASSED"
     else
         echo "Pod-to-pod ping test FAILED"
@@ -129,7 +129,7 @@ function test_service_discovery() {
     dns_result=$(kubectl exec network-test-source -n "$namespace" -- \
         nslookup network-test-service 2>&1 || echo "FAILED")
     
-    if echo "$dns_result" | grep -q "network-test-service"; then
+    if echo "$dns_result" | grep "network-test-service" > /dev/null; then
         echo "Service DNS resolution test PASSED"
     else
         echo "Service DNS resolution test FAILED"
@@ -163,7 +163,7 @@ function test_external_connectivity() {
     external_dns_result=$(kubectl exec network-test-source -n "$namespace" -- \
         nslookup google.com 2>&1 || echo "FAILED")
     
-    if echo "$external_dns_result" | grep -q "google.com"; then
+    if echo "$external_dns_result" | grep "google.com" > /dev/null; then
         echo "External DNS resolution test PASSED"
     else
         echo "External DNS resolution test FAILED (may be expected in restricted environments)"

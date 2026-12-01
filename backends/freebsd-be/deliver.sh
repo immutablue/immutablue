@@ -283,6 +283,8 @@ extract_rootfs() {
 # unmounted and destroyed; nothing is ever deleted through its mountpoint.
 # The exported image tree carries schg flags, so they are cleared first.
 cleanup() {
+    local mounts
+
     if [[ -n "${be}" ]] && [[ ${staged} -eq 0 ]]
     then
         log "cleaning up unfinished boot environment ${be}"
@@ -293,7 +295,11 @@ cleanup() {
     then
         podman rm -f "${cid}" > /dev/null 2>&1 || true
     fi
-    if [[ -n "${work}" ]] && [[ -d "${work}" ]] && ! mount | grep -q " on ${work}/"
+    # The mount table is read whole, and a failed listing keeps the directory:
+    # 'mount | grep -q' under pipefail can read a match as a miss, and this
+    # would then delete through the mountpoint.
+    if [[ -n "${work}" ]] && [[ -d "${work}" ]] && mounts="$(mount)" \
+        && [[ "${mounts}" != *" on ${work}/"* ]]
     then
         chflags -R noschg "${work}" 2>/dev/null || true
         rm -rf "${work}"

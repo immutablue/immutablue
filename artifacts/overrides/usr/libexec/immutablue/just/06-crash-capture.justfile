@@ -78,7 +78,7 @@ crash_capture_status:
     else
         echo "  not configured"
     fi
-    if lsmod | grep -q '^netconsole'
+    if lsmod | grep '^netconsole' > /dev/null
     then
         echo "  module loaded"
     else

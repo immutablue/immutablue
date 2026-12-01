@@ -89,7 +89,14 @@ then
     cat /tmp/dracut.log >&2
     exit 1
 fi
-if lsinitrd -m /out/iso/images/pxeboot/initrd.img 2> /dev/null | grep -qx zfs
+# Read whole first: lsinitrd is still writing when 'grep -q' finds a match, and
+# under pipefail that read as "no zfs" every time.
+if ! initrd_modules="$(lsinitrd -m /out/iso/images/pxeboot/initrd.img 2> /dev/null)"
+then
+    echo "assemble.sh: cannot list the live initramfs's modules" >&2
+    exit 1
+fi
+if grep -qx zfs <<< "${initrd_modules}"
 then
     echo "assemble.sh: the live initramfs still contains the zfs module" >&2
     exit 1
