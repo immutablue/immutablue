@@ -55,6 +55,8 @@ do
 	printf '#!/bin/bash\nprintf "%%s\\n" "%s $*" >> "${FIX}/trace"\n' "${tool}" > "${fix}/bin/${tool}"
 done
 printf '#!/bin/bash\necho node1\n' > "${fix}/bin/hostname"
+# kube_init.sh advertises the address of the default route: CI may have none.
+printf '#!/bin/bash\necho "1.0.0.0 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 0"\n' > "${fix}/bin/ip"
 printf '#!/bin/bash\nprintf "%%s\\n" "kubectl $*" "KUBECONFIG=${KUBECONFIG:-}" >> "${FIX}/trace"\n' > "${fix}/bin/kubectl"
 cat >> "${fix}/bin/kubectl" <<'STUB'
 case "$*" in
