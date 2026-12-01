@@ -437,6 +437,12 @@ immutablue:
     - ydotool
     - {name: dbus-devel, pacman: dbus, freebsd: dbus}
     - {name: gnutls-devel, pacman: gnutls, freebsd: gnutls}
+    # cmacs --with-cmacs-clawtilla: libclawt seals federation envelopes with
+    # nettle and hogweed, and cmacs's configure stops without their .pc
+    # files. gnutls-devel brings it in on Fedora; named because it is needed
+    # directly. Arch and FreeBSD ship both libraries, the headers and the
+    # .pc files in the one package.
+    - {name: nettle-devel, pacman: nettle, freebsd: nettle}
     - {name: gtk3-devel, pacman: gtk3, freebsd: gtk3}
     - {name: gtk4-devel, pacman: gtk4, freebsd: gtk4}
     # gsurf: WebKitGTK 6.0 / GTK4 browser backend (make GTK_BACKEND=gtk4).
