@@ -24,7 +24,7 @@ Commands:
   sops-setup            Generate Age key pair and configure SOPS
   encrypt <file>...     Encrypt files with SOPS + Age
   decrypt <file>...     Decrypt files with SOPS + Age
-  mcp-serve             Start the MCP server (Phase 6)
+  mcp-serve             Start the MCP server (stdio)
   help                  Show this help message
 
 EOF

@@ -144,13 +144,14 @@ then
     chmod a+x /usr/bin/flux
     rm /tmp/flux.tar.gz
 
-    # CRIO: container runtime for Kubernetes (GCS bucket, binary at cri-o/bin/crio)
-    immutablue_curl -fLo /tmp/crio.tar.gz "${CRIO_RELEASE_URL}"
-    tar -xzf /tmp/crio.tar.gz -C /usr/bin/ --strip-components=2 cri-o/bin/crio
-    chmod a+x /usr/bin/crio
-    mkdir -p /usr/lib/systemd/system
-    tar -xzf /tmp/crio.tar.gz -C /usr/lib/systemd/system/ --strip-components=2 cri-o/contrib/crio.service
-    rm /tmp/crio.tar.gz
+    # CRI-O: Fedora's cri-o<minor> package (rpm_kuberblue), or the upstream
+    # bundle a later backend stage installs (arch-bootc). Anything else has no
+    # container runtime, and the cluster could not start.
+    if [[ ! -x /usr/bin/crio ]] && [[ "$(backend_get pkg_key)" == "rpm" ]]
+    then
+        echo "ERROR: kuberblue without CRI-O: no cri-o<minor> in rpm_kuberblue for this release" >&2
+        exit 1
+    fi
 
     # SOPS: secret operations for Kubernetes (not in Fedora repos — binary release)
     immutablue_curl -fLo /usr/bin/sops "${SOPS_RELEASE_URL}"

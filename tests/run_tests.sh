@@ -24,7 +24,7 @@ select_tests () {
 				kuberblue/test_token_dns.sh test_snapshot_restore_guard.sh test_boot_hooks.sh
 				test_build_image_config.sh test_latest_tag.sh kuberblue/test_tailscale_bootstrap.sh
 				kuberblue/test_config_fetch_permissions.sh kuberblue/test_ha_resume.sh
-				kuberblue/test_boot_config_gate.sh test_build_variants.sh test_build_platform.sh
+				kuberblue/test_boot_config_gate.sh kuberblue/test_node_lifecycle.sh test_build_variants.sh test_build_platform.sh
 				test_brew_variants.sh test_pkg_resolve.sh test_backend_dispatch.sh test_backend_contract.sh test_dep_provenance.sh test_cyan_kernel.sh test_nvidia_selector.sh test_runner.sh test_os_release.sh test_rebase_tags.sh test_dconf_overrides.sh test_windows_cli.sh test_kali_cli.sh test_bash_completions.sh) ;;
 		container|package_presence|container_qemu|artifacts|setup) selected+=("test_${suite}.sh") ;;
 		kuberblue)
@@ -99,7 +99,7 @@ main () {
 		esac
 		# The standalone Kuberblue regression scripts take no image argument.
 		case "$test" in
-			kuberblue/test_token_dns.sh|kuberblue/test_tailscale_bootstrap.sh|kuberblue/test_config_fetch_permissions.sh|kuberblue/test_ha_resume.sh|kuberblue/test_boot_config_gate.sh)
+			kuberblue/test_token_dns.sh|kuberblue/test_tailscale_bootstrap.sh|kuberblue/test_config_fetch_permissions.sh|kuberblue/test_ha_resume.sh|kuberblue/test_boot_config_gate.sh|kuberblue/test_node_lifecycle.sh)
 				args=() ;;
 		esac
 		printf '\n>> %s\n' "$test"

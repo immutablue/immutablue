@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euxo pipefail
 
+source /usr/libexec/kuberblue/99-common.sh
 source /usr/libexec/kuberblue/variables.sh
 source /usr/libexec/kuberblue/kube_setup/kube_state.sh
 
@@ -25,11 +26,10 @@ if ! yq '.' "${GENERATED_KUBEADM}" > /dev/null 2>&1; then
     exit 1
 fi
 
-# Unmask kubelet — it's masked at build time to prevent it from starting
+# Unmask and enable kubelet — it's masked at build time to prevent it from starting
 # before kubeadm creates its config. Now that we're about to run kubeadm
-# init (which enables + starts kubelet after writing config), unmask it.
-systemctl unmask kubelet.service
-systemctl reset-failed kubelet.service || true
+# init (which starts kubelet after writing its config), undo that.
+kuberblue_enable_kubelet
 
 # Step 2: Run kubeadm init
 # --skip-phases=addon/kube-proxy: Cilium replaces kube-proxy entirely.

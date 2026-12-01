@@ -102,6 +102,10 @@ iso-config:
 #     priority override is found. Provides a fully automated unattended install
 #     suitable for kuberblue cluster nodes.
 #
+#     ISO_SSH_KEY=<public key file> adds that key for the kuberblue user. The
+#     accounts are locked, so without a key the build stops: nobody could log
+#     in. ISO_SSH_KEY=none builds it anyway (e.g. keys come from cloud-init).
+#
 #   Priority 5 — Interactive firstboot (all other builds)
 #     GNOME Initial Setup is enabled on first boot. No kickstart is embedded.
 #     Recommended for end-user distributed ISOs.
@@ -120,7 +124,8 @@ _iso_bootc:
 		./scripts/generate-image-config.sh iso $(ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive --kickstart kickstart/$(TAG).ks; \
 	elif echo "$(BUILD_OPTIONS)" | grep -qw "kuberblue"; then \
 		echo "Kuberblue detected - using default kuberblue kickstart"; \
-		./scripts/generate-image-config.sh iso $(ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive --kickstart kickstart/kuberblue-default.ks; \
+		./scripts/kuberblue-kickstart.sh kickstart/kuberblue-default.ks "$(ISO_SSH_KEY)" > $(ISO_DIR)/.build-$(TAG)/kuberblue.ks || exit 1; \
+		./scripts/generate-image-config.sh iso $(ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive --kickstart $(ISO_DIR)/.build-$(TAG)/kuberblue.ks; \
 	else \
 		echo "No user config found - enabling interactive first-boot setup"; \
 		./scripts/generate-image-config.sh iso $(ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive; \
@@ -355,7 +360,8 @@ anaconda-iso:
 		./scripts/generate-image-config.sh anaconda-iso $(ANACONDA_ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive --kickstart kickstart/$(TAG).ks; \
 	elif echo "$(BUILD_OPTIONS)" | grep -qw "kuberblue"; then \
 		echo "Kuberblue detected - using default kuberblue kickstart"; \
-		./scripts/generate-image-config.sh anaconda-iso $(ANACONDA_ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive --kickstart kickstart/kuberblue-default.ks; \
+		./scripts/kuberblue-kickstart.sh kickstart/kuberblue-default.ks "$(ISO_SSH_KEY)" > $(ANACONDA_ISO_DIR)/.build-$(TAG)/kuberblue.ks || exit 1; \
+		./scripts/generate-image-config.sh anaconda-iso $(ANACONDA_ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive --kickstart $(ANACONDA_ISO_DIR)/.build-$(TAG)/kuberblue.ks; \
 	else \
 		echo "No user config found - enabling interactive first-boot setup"; \
 		./scripts/generate-image-config.sh anaconda-iso $(ANACONDA_ISO_DIR)/.build-$(TAG)/config.toml --no-user --non-interactive; \

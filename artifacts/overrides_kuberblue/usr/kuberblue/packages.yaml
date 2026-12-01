@@ -5,7 +5,8 @@
 #   Tier 2 (optional) — enabled by setting enabled: true
 #   Tier 3 (custom)  — user-defined manifests in /etc/kuberblue/manifests/
 #
-# Override by copying to /etc/kuberblue/packages.yaml
+# Override in /etc/kuberblue/packages.yaml. Entries are matched by name; what
+# an entry leaves out, and packages it does not list, come from this file.
 
 packages:
   # Tier 1: Core packages (always deployed)

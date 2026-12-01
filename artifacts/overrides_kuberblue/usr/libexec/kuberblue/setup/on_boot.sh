@@ -67,3 +67,7 @@ swapoff -a || echo "WARNING: swapoff -a failed (may be no swap to disable)"
 # the previous attempt left off (kubeadm init gated on state, helm upgrade -i
 # is idempotent, marker prevents re-running after success).
 run_with_retries /usr/libexec/kuberblue/setup/first_boot.sh || exit 1
+
+# --- Phase 3: undo the cordon from the last shutdown ---
+# Not fatal: the cluster itself is up, and the next boot tries again.
+/usr/libexec/kuberblue/kube_setup/kube_uncordon.sh || echo "WARNING: node is still cordoned"

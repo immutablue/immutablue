@@ -7,3 +7,9 @@ args:
 
 # HA mode: run 2 replicas
 # replicas: 2
+
+# First boot deploys this before any worker has joined.
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule

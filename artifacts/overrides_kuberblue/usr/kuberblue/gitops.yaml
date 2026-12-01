@@ -15,13 +15,12 @@ gitops:
     branch: main
     path: clusters/my-cluster  # Path within the repo Flux should reconcile
 
-  # Flux bootstrap method: github | gitlab | generic
-  provider: generic
-
   # Namespace for Flux system components
   namespace: flux-system
 
-  # Secret containing deploy key or personal access token
+  # Secret in the namespace above with the git credentials, used both to
+  # bootstrap and by Flux afterwards: 'identity' and 'known_hosts' for ssh://
+  # URLs, 'username' and 'password' for https://. It must exist before bootstrap.
   # Create with: flux create secret git flux-git-auth --url=... --username=... --password=...
   # Or for SSH: flux create secret git flux-git-auth --url=... --private-key-file=...
   auth_secret: flux-git-auth

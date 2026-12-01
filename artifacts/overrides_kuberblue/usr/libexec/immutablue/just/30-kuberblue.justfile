@@ -101,11 +101,11 @@ kube_upgrade *ARGS:
 kube_mcp_serve:
     #!/bin/bash
     set -euo pipefail
-    if [[ -x /usr/bin/mcp-kuberblue ]]; then
-        exec /usr/bin/mcp-kuberblue
+    if [[ -x /usr/bin/mcp-kuberblue-glib ]]; then
+        exec /usr/bin/mcp-kuberblue-glib
     else
-        echo "ERROR: /usr/bin/mcp-kuberblue not found."
-        echo "The MCP server will be available after Phase 6 implementation."
+        # stdout is the MCP channel
+        echo "ERROR: /usr/bin/mcp-kuberblue-glib not found." >&2
         exit 1
     fi
 

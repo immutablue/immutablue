@@ -10,6 +10,7 @@
 #   flux-bootstrapped    — set after Flux CD bootstrap completes
 #   sops-configured      — set after SOPS+Age key generation
 #   tailscale-configured — set after Tailscale setup completes
+#   cordoned-by-shutdown — set by on_shutdown.sh, cleared by kube_uncordon.sh
 #
 # Usage: source this file, then call kuberblue_state_* functions.
 #   source /usr/libexec/kuberblue/kube_setup/kube_state.sh
@@ -56,4 +57,12 @@ kuberblue_state_check () {
     local key="$1"
 
     [[ -f "${KUBERBLUE_STATE_DIR}/${key}" ]]
+}
+
+# kuberblue_state_clear <key>
+# Remove a state marker. Succeeds if it is already gone.
+kuberblue_state_clear () {
+    local key="$1"
+
+    rm -f -- "${KUBERBLUE_STATE_DIR}/${key}"
 }

@@ -26,6 +26,17 @@ engines:
     mayastor:
       enabled: false
 
+# The chart's own logging stack (three Loki and three MinIO replicas, plus
+# Alloy) is on by default and cannot be scheduled on a small cluster.
+loki:
+  enabled: false
+alloy:
+  enabled: false
+
+preUpgradeHook:
+  tolerations:
+    - operator: "Exists"
+
 # LocalPV provisioner configuration
 # These values are nested under localpv-provisioner as required by the
 # openebs/openebs umbrella chart.
@@ -35,6 +46,10 @@ localpv-provisioner:
 
   # Reduced resources for development environment
   localpv:
+    # Every topology: first boot waits for this before any worker has joined,
+    # so it must run on a tainted control-plane.
+    tolerations:
+      - operator: "Exists"
     resources:
       limits:
         cpu: 200m
@@ -42,10 +57,6 @@ localpv-provisioner:
       requests:
         cpu: 100m
         memory: 128Mi
-
-  # Allow deployment on all nodes (including control plane for single-node setups)
-  tolerations:
-    - operator: "Exists"
 
   # Basic analytics disabled for development
   analytics:

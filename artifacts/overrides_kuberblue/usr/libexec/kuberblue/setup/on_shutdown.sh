@@ -6,6 +6,7 @@
 set -euo pipefail
 
 source /usr/libexec/kuberblue/variables.sh
+source /usr/libexec/kuberblue/kube_setup/kube_state.sh
 
 if [[ -f "/etc/kubernetes/admin.conf" ]]; then
     export KUBECONFIG="/etc/kubernetes/admin.conf"
@@ -33,6 +34,13 @@ if ! kubectl get nodes "${NODE_NAME}" --no-headers &>/dev/null 2>&1; then
 fi
 
 # Step 1: Cordon the node (mark unschedulable)
+# Record it only when this script is what cordons the node, before doing so:
+# kube_uncordon.sh undoes exactly that on the next boot, and an operator's own
+# cordon must survive a reboot.
+unschedulable="$(kubectl get node "${NODE_NAME}" -o jsonpath='{.spec.unschedulable}')" || unschedulable="unknown"
+if [[ -z "${unschedulable}" ]]; then
+    kuberblue_state_set "cordoned-by-shutdown" "true"
+fi
 echo "Cordoning node ${NODE_NAME}..."
 if ! kubectl cordon "${NODE_NAME}"; then
     echo "WARNING: Failed to cordon node ${NODE_NAME}. Continuing with drain attempt."

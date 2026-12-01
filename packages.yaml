@@ -555,24 +555,28 @@ immutablue:
     - tmux
   rpm_kuberblue:
     42:
+    - cri-o1.32
     - cri-tools1.32
     - kubernetes1.32
     - kubernetes1.32-client
     - kubernetes1.32-kubeadm
     - kubernetes1.32-systemd
     43:
+    - cri-o1.35
     - cri-tools1.35
     - kubernetes1.35
     - kubernetes1.35-client
     - kubernetes1.35-kubeadm
     - kubernetes1.35-systemd
     44:
+    - cri-o1.36
     - cri-tools1.36
     - kubernetes1.36
     - kubernetes1.36-client
     - kubernetes1.36-kubeadm
     - kubernetes1.36-systemd
     45:
+    - cri-o1.37
     - cri-tools1.37
     - kubernetes1.37
     - kubernetes1.37-client

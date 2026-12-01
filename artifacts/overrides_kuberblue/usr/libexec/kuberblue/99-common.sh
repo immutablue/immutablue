@@ -28,6 +28,16 @@ do_op_on_all_array_items() {
     done
 }
 
+# The image masks and disables kubelet so it cannot start before kubeadm has
+# written its config. Every path that runs kubeadm init or join needs it
+# unmasked first (kubeadm cannot start a masked unit), and enabled, since
+# kubeadm only starts it and it must come back after a reboot.
+kuberblue_enable_kubelet () {
+    systemctl unmask kubelet.service
+    systemctl enable kubelet.service
+    systemctl reset-failed kubelet.service || true
+}
+
 # -----------------------------------------------------------------------
 # Safe kubeadm join command parser — replaces eval on network-fetched data
 # -----------------------------------------------------------------------
@@ -153,6 +163,11 @@ kubeadm_join_safe () {
         if [[ -n "${certificate_key}" ]]; then
             cmd+=(--certificate-key "${certificate_key}")
         fi
+    fi
+
+    if ! kuberblue_enable_kubelet; then
+        echo "ERROR: kubeadm_join_safe: could not unmask and enable kubelet" >&2
+        return 1
     fi
 
     echo "Executing: ${cmd[*]}"

@@ -40,54 +40,67 @@ declare -A _ENABLED_MANIFESTS
 declare -A _DISABLED_MANIFESTS
 _PACKAGES_LOADED="false"
 
+# The vendor and operator files are combined per package, by name: the
+# operator's 'enabled' and 'manifest' win, anything it leaves out comes from
+# the vendor file. A partial /etc/kuberblue/packages.yaml therefore cannot turn
+# on packages it does not mention (an unlisted manifest counts as custom and
+# is deployed).
 kuberblue_load_packages() {
     if [[ "$_PACKAGES_LOADED" == "true" ]]; then
         return
     fi
 
-    local packages_file=""
-    for dir in "${SYSTEM_CONFIG_DIR}" "${VENDOR_CONFIG_DIR}"; do
+    local -a files=()
+    local dir
+    # Vendor first, so the operator's values overwrite it below.
+    for dir in "${VENDOR_CONFIG_DIR}" "${SYSTEM_CONFIG_DIR}"; do
         if [[ -f "${dir}/packages.yaml" ]]; then
-            packages_file="${dir}/packages.yaml"
-            break
+            files+=("${dir}/packages.yaml")
         fi
     done
 
-    if [[ -z "$packages_file" ]]; then
+    if [[ ${#files[@]} -eq 0 ]]; then
         echo "WARNING: packages.yaml not found; deploying all manifests"
         _PACKAGES_LOADED="true"
         return
     fi
 
-    echo "Loading package tiers from $packages_file"
+    echo "Loading package tiers from ${files[*]}"
 
-    # Tier 1 (core): always enabled
-    local core_count
-    core_count="$(yq '.packages.core | length' "$packages_file")"
-    local i
-    for (( i = 0; i < core_count; i++ )); do
-        local mpath
-        mpath="$(yq ".packages.core[$i].manifest" "$packages_file")"
-        if [[ -n "$mpath" ]] && [[ "$mpath" != "null" ]]; then
-            _ENABLED_MANIFESTS["$mpath"]=1
-        fi
+    local -A core=() manifest=() enabled=()
+    local file name mpath flag rows
+    for file in "${files[@]}"; do
+        # A broken file must stop the deploy: skipping it would treat every
+        # optional package as custom.
+        rows="$(yq -r '.packages.core[] | [.name, .manifest // ""] | join("|")' "$file")" || return 1
+        while IFS='|' read -r name mpath; do
+            [[ -n "$name" ]] || continue
+            core["$name"]=1
+            if [[ -n "$mpath" ]]; then
+                manifest["$name"]="$mpath"
+            fi
+        done <<< "$rows"
+
+        rows="$(yq -r '.packages.optional[] | [.name, .manifest // "", .enabled] | join("|")' "$file")" || return 1
+        while IFS='|' read -r name mpath flag; do
+            [[ -n "$name" ]] || continue
+            if [[ -n "$mpath" ]]; then
+                manifest["$name"]="$mpath"
+            fi
+            # yq prints an absent or empty 'enabled' as null or nothing.
+            if [[ "$flag" == "true" || "$flag" == "false" ]]; then
+                enabled["$name"]="$flag"
+            fi
+        done <<< "$rows"
     done
 
-    # Tier 2 (optional): respect enabled flag
-    local opt_count
-    opt_count="$(yq '.packages.optional | length' "$packages_file")"
-    for (( i = 0; i < opt_count; i++ )); do
-        local mpath enabled pkg_name
-        mpath="$(yq ".packages.optional[$i].manifest" "$packages_file")"
-        enabled="$(yq ".packages.optional[$i].enabled" "$packages_file")"
-        pkg_name="$(yq ".packages.optional[$i].name" "$packages_file")"
-        if [[ -z "$mpath" ]] || [[ "$mpath" == "null" ]]; then
-            continue
-        fi
-        if [[ "$enabled" == "true" ]]; then
+    for name in "${!manifest[@]}"; do
+        mpath="${manifest[$name]}"
+        # Tier 1 (core) is always on; Tier 2 (optional) only when enabled.
+        if [[ -n "${core[$name]:-}" ]] || [[ "${enabled[$name]:-false}" == "true" ]]; then
             _ENABLED_MANIFESTS["$mpath"]=1
         else
-            _DISABLED_MANIFESTS["$mpath"]="$pkg_name"
+            _DISABLED_MANIFESTS["$mpath"]="$name"
         fi
     done
 
@@ -403,7 +416,10 @@ determine_file_and_deploy(){
 
 deploy_all_manifests(){
     # Load package tier configuration before deploying
-    kuberblue_load_packages
+    if ! kuberblue_load_packages; then
+        echo "ERROR: could not read packages.yaml; deploying nothing" >&2
+        return 1
+    fi
 
     # First process manifests in the root directory (not under any package path)
     if compgen -G "${manifest_dir}*.yaml" > /dev/null || compgen -G "${manifest_dir}*.json" > /dev/null; then

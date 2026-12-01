@@ -19,6 +19,10 @@ resources:
 
 # Webhook configuration
 webhook:
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   replicaCount: 1
   resources:
     requests:
@@ -30,6 +34,10 @@ webhook:
 
 # CA Injector
 cainjector:
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   replicaCount: 1
   resources:
     requests:
@@ -41,10 +49,14 @@ cainjector:
 
 # Start readiness probe
 startupapicheck:
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
   enabled: true
 
 # Pod Security
-podSecurityContext:
+securityContext:
   runAsNonRoot: true
   seccompProfile:
     type: RuntimeDefault
@@ -65,3 +77,9 @@ prometheus:
 serviceAccount:
   create: true
   automountServiceAccountToken: true
+
+# First boot deploys this before any worker has joined.
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule

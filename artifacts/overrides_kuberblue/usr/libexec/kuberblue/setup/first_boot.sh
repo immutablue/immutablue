@@ -59,18 +59,19 @@ cp_post_init () {
     sleep 5
     wait_for_node_ready_state
 
+    # Flux is a core package: without a GitOps repo only its controllers are
+    # installed. Before SOPS, whose secret goes into Flux's namespace.
+    echo "Installing Flux CD..."
+    KUBECONFIG="${KUBECONFIG}" /usr/libexec/kuberblue/kube_setup/kube_flux_bootstrap.sh
+    if [[ "${KUBERBLUE_GITOPS_ENABLED}" == "true" ]]; then
+        kuberblue_state_set "flux-bootstrapped" "true"
+    fi
+
     # SOPS+Age key setup (after cluster is ready)
     if [[ "${KUBERBLUE_SOPS_ENABLED}" == "true" ]]; then
         echo "Setting up SOPS+Age secrets..."
         KUBECONFIG="${KUBECONFIG}" /usr/libexec/kuberblue/kube_setup/kube_sops_setup.sh
         kuberblue_state_set "sops-configured" "true"
-    fi
-
-    # Flux bootstrap (after core manifests are deployed)
-    if [[ "${KUBERBLUE_GITOPS_ENABLED}" == "true" ]]; then
-        echo "Bootstrapping Flux CD..."
-        KUBECONFIG="${KUBECONFIG}" /usr/libexec/kuberblue/kube_setup/kube_flux_bootstrap.sh
-        kuberblue_state_set "flux-bootstrapped" "true"
     fi
 }
 
@@ -80,6 +81,9 @@ cp_post_init () {
 cp_generate_and_serve_token () {
     local token_ttl
     token_ttl="$(kuberblue_config_get cluster.yaml .cluster.multi.token_ttl "24h")"
+
+    # The files below belong to the kuberblue group.
+    /usr/libexec/kuberblue/kube_setup/kube_add_kuberblue_user.sh
 
     echo "Generating worker join token (TTL=${token_ttl})..."
     kubeadm token create --print-join-command --ttl "${token_ttl}" > "${STATE_DIR}/worker-join-command"
@@ -96,6 +100,18 @@ cp_generate_and_serve_token () {
     else
         echo "Run 'kuberblue refresh-token' to retrieve the join command."
     fi
+}
+
+# Whether ha_is_first_cp has anything to go by: Tailscale, a tag, and a daemon
+# that answers. A failed query must not read as "no peers, so I am first".
+ha_can_discover_cp () {
+    local ts_tag
+
+    [[ "${KUBERBLUE_TAILSCALE_ENABLED}" == "true" ]] || return 1
+    ts_tag="$(kuberblue_config_get cni.yaml .networking.tailscale.tag "")"
+    ts_tag="${ts_tag#tag:}"
+    [[ "${ts_tag}" != "null" && "${ts_tag}" =~ ^[a-zA-Z0-9_-]+$ ]] || return 1
+    tailscale status --json > /dev/null
 }
 
 # -----------------------------------------------------------------------
@@ -145,6 +161,12 @@ if [[ "${KUBERBLUE_TOPOLOGY}" == "ha" ]] && [[ "${KUBERBLUE_NODE_ROLE}" == "cont
                 exit 1
                 ;;
         esac
+    elif ! ha_can_discover_cp; then
+        # Every control-plane would find no peer, decide it is the first, and
+        # initialize a cluster of its own.
+        echo "ERROR: ha topology needs Tailscale to find the first control-plane." >&2
+        echo "Set networking.tailscale.enabled and networking.tailscale.tag in cni.yaml." >&2
+        exit 1
     elif ha_is_first_cp; then
         # Race condition guard: wait briefly for other CPs that may also
         # think they are first.  If another CP appears during the contention
@@ -184,8 +206,9 @@ if [[ "${KUBERBLUE_TOPOLOGY}" == "ha" ]] && [[ "${KUBERBLUE_NODE_ROLE}" == "cont
         kuberblue_state_set "cluster-initialized" "true"
         kuberblue_state_set "ha-role" "init-cp"
 
-        cp_post_init
-
+        # Everything other nodes need to join comes first. The control-plane
+        # keeps its taint here, so a package may be unschedulable until a
+        # worker joins; waiting for it before issuing the token would deadlock.
         # Upload certs so other CPs can join with --control-plane
         echo "Uploading certificates for HA join..."
         export KUBECONFIG=/etc/kubernetes/admin.conf
@@ -209,6 +232,8 @@ if [[ "${KUBERBLUE_TOPOLOGY}" == "ha" ]] && [[ "${KUBERBLUE_NODE_ROLE}" == "cont
                 "${STATE_DIR}/ha-certificate-key"
             echo "Certificate key served via Tailscale at /kuberblue/ha-cert-key"
         fi
+
+        cp_post_init
 
         echo "HA first control-plane initialized. Other CPs can now join."
 
@@ -291,12 +316,12 @@ elif [[ "${KUBERBLUE_NODE_ROLE}" == "control-plane" ]]; then
         kuberblue_state_set "cluster-initialized" "true"
     fi
 
-    cp_post_init
-
-    # Generate join token for multi-node topologies
+    # Join token first: see the HA flow above for why it precedes the packages.
     if [[ "${KUBERBLUE_TOPOLOGY}" == "multi" ]]; then
         cp_generate_and_serve_token
     fi
+
+    cp_post_init
 
     # Mark first boot complete ONLY after entire flow succeeds
     touch "${FIRST_BOOT_MARKER}"

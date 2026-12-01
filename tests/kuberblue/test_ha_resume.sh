@@ -22,21 +22,22 @@ cat > "$scratch_dir/lib/variables.sh" <<'STUB'
 STATE_DIR="${HA_FIXTURE}/state"
 KUBERBLUE_TOPOLOGY=ha
 KUBERBLUE_NODE_ROLE=control-plane
-KUBERBLUE_TAILSCALE_ENABLED="${TEST_TAILSCALE:-false}"
+KUBERBLUE_TAILSCALE_ENABLED="${TEST_TAILSCALE:-true}"
 KUBERBLUE_ADVERTISE_ADDR=auto
 KUBERBLUE_SOPS_ENABLED=false
 KUBERBLUE_GITOPS_ENABLED=false
 kuberblue_load_all () { :; }
 kuberblue_config_get () {
-	if [[ "$2" == .networking.tailscale.tag ]]; then echo cp; else echo "$3"; fi
+	if [[ "$2" == .networking.tailscale.tag ]]; then echo "${TEST_TAG-cp}"; else echo "$3"; fi
 }
 STUB
 cat > "$scratch_dir/lib/99-common.sh" <<'STUB'
 sleep () { :; }
 chown () { :; }
 wait_for_node_ready_state () { :; }
-tailscale () { echo '{}'; }
-yq () { cat > /dev/null; }
+tailscale () { echo '{}'; [[ ! -f "${HA_FIXTURE}/tailscale-down" ]]; }
+# Stands in for the peer lookup: succeeds when a tagged peer is visible.
+yq () { cat > /dev/null; [[ -f "${HA_FIXTURE}/peer" ]]; }
 curl () { printf '%064d\n' 0; }
 kubeadm () {
 	printf 'kubeadm %s\n' "$*" >> "${HA_FIXTURE}/events"
@@ -59,6 +60,8 @@ cat > "$scratch_dir/lib/kube_setup/kube_post_install.sh" <<'STUB'
 echo post >> "${HA_FIXTURE}/events"
 [[ ! -f "${HA_FIXTURE}/fail-post" ]]
 STUB
+# shellcheck disable=SC2016
+printf '#!/bin/bash\necho flux >> "${HA_FIXTURE}/events"\n' > "$scratch_dir/lib/kube_setup/kube_flux_bootstrap.sh"
 cat > "$scratch_dir/lib/kube_setup/kube_add_kuberblue_user.sh" <<'STUB'
 #!/bin/bash
 echo user >> "${HA_FIXTURE}/events"
@@ -73,6 +76,24 @@ kuberblue_token_fetch () { echo 'kubeadm join fixture' > "$1"; }
 STUB
 chmod +x "$scratch_dir/lib/kube_setup/"*.sh
 
+# Without a working way to find the first CP, no node may claim to be it:
+# no Tailscale, no tag, an unusable tag, a daemon that does not answer.
+: > "$scratch_dir/events"
+refuses () {
+	if bash "$scratch_dir/first_boot.sh" > "$scratch_dir/run.log" 2>&1; then
+		echo "FAIL: initialized without discovery ($1)"; exit 1
+	fi
+	grep -q 'needs Tailscale' "$scratch_dir/run.log" || { echo "FAIL: wrong error ($1)"; cat "$scratch_dir/run.log"; exit 1; }
+	[[ ! -s "$scratch_dir/events" ]]
+}
+TEST_TAILSCALE=false refuses 'tailscale off'
+TEST_TAG='' refuses 'no tag'
+TEST_TAG=null refuses 'null tag'
+TEST_TAG='a b' refuses 'bad tag'
+touch "$scratch_dir/tailscale-down"
+refuses 'daemon down'
+rm "$scratch_dir/tailscale-down"
+
 # The first CP fails after kubeadm init, then resumes without becoming a joiner.
 touch "$scratch_dir/fail-post"
 if bash "$scratch_dir/first_boot.sh" > "$scratch_dir/run.log" 2>&1; then
@@ -84,13 +105,16 @@ rm "$scratch_dir/fail-post"
 bash "$scratch_dir/first_boot.sh" >> "$scratch_dir/run.log" 2>&1 || { cat "$scratch_dir/run.log"; exit 1; }
 [[ "$(grep -cx init "$scratch_dir/events")" == 1 ]]
 [[ "$(grep -cx post "$scratch_dir/events")" == 2 ]]
+# Flux is core: installed even though gitops is off, but only after post-install.
+[[ "$(grep -cx flux "$scratch_dir/events")" == 1 ]]
+[[ ! -f "$scratch_dir/state/state/flux-bootstrapped" ]]
 ! grep -qx join "$scratch_dir/events"
 [[ -f "$scratch_dir/etc/did_first_boot" ]]
 
 # A fresh secondary CP joins once; failure in user setup resumes after join.
 rm -rf "$scratch_dir/state" "$scratch_dir/etc/did_first_boot"
 : > "$scratch_dir/events"
-export TEST_TAILSCALE=true
+touch "$scratch_dir/peer"
 touch "$scratch_dir/fail-user"
 if bash "$scratch_dir/first_boot.sh" > "$scratch_dir/run.log" 2>&1; then
 	echo 'FAIL: expected user setup failure'; exit 1

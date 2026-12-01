@@ -44,7 +44,10 @@ bootloader
 # ------------------------------------------------------------------------------
 # Security
 # ------------------------------------------------------------------------------
-firewall --enabled --service=ssh
+# The image disables firewalld (packages.yaml, services_disable_sys_kuberblue):
+# it blocks pod traffic to the API server. Enabling it here would break the
+# cluster, so leave the image's own setting in place.
+firewall --use-system-defaults
 selinux --enforcing
 
 # ------------------------------------------------------------------------------
