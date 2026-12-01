@@ -44,9 +44,7 @@ chmod a+x /usr/bin/fzf-git
 
 # Starship (static binary)
 echo "Installing Starship..."
-immutablue_curl -fLo "/tmp/install_starship.sh" "${STARSHIP_URL}"
-sh "/tmp/install_starship.sh" -y -b "/usr/bin/" || true
-rm -f "/tmp/install_starship.sh"
+install_starship || true
 
 # Just command runner (static binary). Downloaded to a file rather than piped
 # into tar: a retried transfer must not be appended to a stream tar has

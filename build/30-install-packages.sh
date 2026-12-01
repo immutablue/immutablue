@@ -65,9 +65,7 @@ then
 
     # Install Starship prompt for a better terminal experience
     # https://starship.rs/
-    immutablue_curl -fLo "/tmp/install_starship.sh" "${STARSHIP_URL}"
-    sh "/tmp/install_starship.sh" -y -b "/usr/bin/"
-    rm "/tmp/install_starship.sh"
+    install_starship
 
     # Install just command runner
     # We install this manually as it somehow breaks the iso installer 

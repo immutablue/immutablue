@@ -29,7 +29,7 @@ HUGO_RELEASE_URL_x86_64="https://github.com/gohugoio/hugo/releases/download/v0.1
 HUGO_RELEASE_URL_aarch64="https://github.com/gohugoio/hugo/releases/download/v0.165.0/hugo_extended_withdeploy_0.165.0_linux-arm64.tar.gz"
 HUGO_RELEASE_URL=""
 FZF_GIT_URL="https://raw.githubusercontent.com/junegunn/fzf-git.sh/refs/heads/main/fzf-git.sh"
-STARSHIP_URL="https://starship.rs/install.sh"
+STARSHIP_RELEASE_URL="https://github.com/starship/starship/releases/latest/download/starship-$(uname -m)-unknown-linux-musl.tar.gz"
 JUST_RELEASE_URL="https://github.com/casey/just/releases/download/1.42.3/just-1.42.3-$(uname -m)-unknown-linux-musl.tar.gz"
 ZEROFS_RELEASE_URL="https://github.com/Barre/ZeroFS/releases/download/v0.0.2/zerofs-linux-multiarch.tar.gz"
 CHAINSAW_RELEASE_URL_x86_64="https://github.com/kyverno/chainsaw/releases/download/v0.2.12/chainsaw_linux_amd64.tar.gz"
@@ -158,6 +158,20 @@ immutablue_curl() {
     done
 }
 
+
+# Install the Starship prompt to /usr/bin.
+#
+# Takes the release tarball rather than running starship.rs/install.sh, which
+# downloads it with a curl of its own that never retries. Every step is
+# checked, so a caller may use '||' (which turns errexit off in here).
+install_starship() {
+    local archive="/tmp/starship.tar.gz"
+
+    immutablue_curl -fLo "${archive}" "${STARSHIP_RELEASE_URL}" || return 1
+    tar --no-same-owner -xzf "${archive}" -C /usr/bin/ starship || return 1
+    rm -f "${archive}"
+    starship --version
+}
 
 get_immutablue_build_options() {
     IFS=',' read -ra entry_array <<< "${IMMUTABLUE_BUILD_OPTIONS}" 
