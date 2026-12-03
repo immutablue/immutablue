@@ -365,6 +365,12 @@ immutablue:
     # required: it reads arguments from stdin, which keeps the guest password
     # out of /proc/<pid>/cmdline. No Windows VMs on FreeBSD (no KVM).
     - {name: freerdp, freebsd: null}
+    # Real H.264 for FreeRDP. The base image ships the noopenh264 stub, which
+    # cannot create a decoder, yet FreeRDP still advertises AVC to Windows, so
+    # the desktop arrives as H.264 frames it cannot draw: a black window. The
+    # fedora-cisco-openh264 repo is enabled in the base image; dnf5 replaces
+    # noopenh264 with this (and pulls mozilla-openh264).
+    - {name: openh264, freebsd: null}
     - {name: ibus-speech-to-text, pacman: null, freebsd: null}
     # Media/volume/brightness control helpers.
     #
