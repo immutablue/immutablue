@@ -52,6 +52,9 @@ immutablue-windows doctor
 - Before any risky step in Windows (vendor installer, firmware tool, feature update), stop the instance and `snapshot create`. Snapshots live in `~/.local/share/immutablue/windows/<name>/snapshots/`, hold `storage/` minus the ISO, and are reflinks into a `+C` folder (btrfs refuses reflinks between NOCOW and COW files). A `--live` snapshot pauses the guest for the copy and is only crash-consistent.
 - A paused instance (`status` says `paused`) has frozen RDP; `connect`/`app run` resume it, and the unit's `ExecStop` resumes it so shutdown is clean.
 - Not available on freebsd-be (no KVM). PCI/VFIO passthrough is not implemented; use libvirt for that.
+- **`connect` shows a black window:** the image predates immutablue `76662b5`, which installs real `openh264` over the base's `noopenh264` stub. With the stub FreeRDP cannot decode H.264 yet still offers it, so Windows sends frames it cannot draw. `rpm -q openh264 noopenh264` (or "Failed to create OpenH264 decoder" in FreeRDP's output) tells; update the image. Until then, turn H.264 off for that instance in `~/.config/immutablue/settings.yaml`: `.services.windows.instances.<name>.rdp_args: ["/gfx:AVC420:off,AVC444:off"]` (`["/gfx:off"]` if the screen still stays black). The CLI only uses a FreeRDP 3 on `PATH` (`sdl-freerdp3`, `xfreerdp3`, `wlfreerdp3`, or `.services.windows.defaults.rdp_client`), so a Flatpak FreeRDP is no workaround.
+- Images before `c9ecffb` could read a match as a miss under `pipefail`: `usb detach` called an attached device missing, `usb attach` wrote duplicate rules, and the isolation check could add a second firewall rule. Update rather than work around it; `usb rules` shows what was written.
+- The `windows_*` recipes (`immutablue windows_list`, `windows_connect`, `windows_usb_attach`, `windows_snapshot`, …, [`recipes.md`](recipes.md)) are fzf front ends to the same commands; bash completion offers the instance names.
 
 ## Kali tools (immutablue-kali)
 
@@ -60,7 +63,9 @@ Kali in rootless podman, one container per engagement. `immutablue-kali create N
 - Raw sockets work (bridge, `NET_RAW`, `NET_ADMIN`). ARP discovery of the LAN, monitor mode and host packet capture do not: the instance is behind NAT.
 - Do not move it to pasta or host networking: rootless pasta answers ARP for every address, and host networking blocks raw sockets.
 - `--tun` allows VPN tunnels and turns off SELinux confinement for that instance.
-- `remove` keeps the workspace. `podman container prune` also deletes stopped instances.
+- `--network none` cuts the instance off entirely; `bridge` (default) still reaches the LAN and the internet through NAT.
+- `remove` keeps the workspace. `podman container prune` also deletes stopped instances, and with them anything `apt` installed inside.
+- `tiers` shows which tier images are built, `update [TIER]` rebuilds one from the newest Kali packages, `doctor` checks the host. Linux only. Recipes: `kali_create name tier="essentials"`, `kali_list`, `kali_shell`, `kali_remove`, `kali_tiers`.
 - Only use it against systems the user owns or is authorized to test.
 
 ## Hardware video acceleration
@@ -158,6 +163,12 @@ lsmod | grep -E 'nvidia|nouveau'
 nvidia-smi
 ```
 
+- GNOME on `simpledrm` (no acceleration, `lsmod` shows no `nvidia_drm`) with
+  "Renaming of /etc/ld.so.cache~ to /etc/ld.so.cache failed" in the unit's
+  journal: images before immutablue `6ec044e` rebuilt the linker cache before
+  loading the modules and lost a race with `ldconfig.service`. It is
+  intermittent — reboot, and update the image; current images load the modules
+  first and retry `ldconfig`.
 - A malformed `nvidia.json` fails activation; `immutablue nvidia_setup` rewrites it atomically.
 - A boot with `/.autorelabel` present skips activation; the next normal boot activates.
 - `enable_nvidia_kmod` on 44+ re-runs detection (replacing a forced `--driver`) and

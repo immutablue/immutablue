@@ -101,7 +101,9 @@ echo 'netconsole test' | sudo tee /dev/kmsg           # prove it end to end
 
 The recipe bakes the next-hop MAC into `/etc/modprobe.d/netconsole.conf` from the
 routing table, because a dying kernel cannot ARP — for an off-link target that is
-the gateway's MAC, not the target's.
+the gateway's MAC, not the target's. On images before immutablue `cbf2e18`,
+`crash_capture_status` could say the netconsole module was not loaded when it
+was (a `grep -q` race under `pipefail`); `lsmod | grep netconsole` settles it.
 
 ## Proving it works
 

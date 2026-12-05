@@ -125,6 +125,32 @@ Details that matter when chatting in cmacs:
   result in a window) and `cmacs-ai-proofread-in-place` (`F`, asynchronous,
   one undo step). Unlike Rephrase it changes nothing but spelling, grammar and
   punctuation.
+- **Any ACP agent as a provider.** `cmacs-ai-acp-agents` names Agent Client
+  Protocol agents — `'((gemini-acp :command "gemini --experimental-acp"))` —
+  each then a provider symbol like `claude` (`:skip-permissions t` lets it write
+  files; absent, every permission request is refused). The agent must already
+  be installed and logged in ([`packages.md`](packages.md)); it cannot be
+  steered. The bare `acp` provider runs `$AI_ACP_COMMAND`.
+- **Steering a running turn.** In a harness buffer `C-c C-c` while a turn runs
+  hands the line to it (Claude Code, and codex with
+  `cmacs-ai-codex-transport` set to `app-server` — opt-in and, per ai-glib, never
+  run against a real codex); engines that cannot take it queue it for the next
+  turn. A usage limit, rate limit or sign-out is reported as that, with the
+  reset time, not as "worker exited 1".
+- **Research through your own libresearch server**: `M-x cmacs-ai-research`
+  (a cited answer in an Org buffer), `cmacs-ai-web-fetch`, `cmacs-ai-lql`, and
+  `/research`, `/fetch`, `/lql` in a chat. The server comes from
+  `cmacs-ai-libresearch-url`, else auth-source, else `$LIBRESEARCH_URL`; the
+  image ships no libresearch server.
+- **Separate CLI accounts**: `cmacs-ai-cli-config-dirs` maps a CLI provider to
+  its own config directory (a second Claude Code login, say).
+- **Images in.** A chat sends image links in the compose area, `C-c C-i`
+  attaches one, and screen captures for a model pass the redaction rules first
+  (`cmacs-ai-images.org`). Paid image, video and 3D jobs (Higgsfield, Meshy,
+  PixelLab; a self-hosted ComfyUI is free) go through `M-x cmacs-ai-media`, and
+  **only a person can approve a paid one** — the gate is in C; an agent's
+  `media_submit` leaves it pending. Keys come from auth-source
+  (`cmacs-ai-media.org`).
 
 ### The gowl session from Elisp
 
@@ -156,6 +182,12 @@ default. Each row is a section of `gowl.org`:
 | What every key runs, right now | `Super+?` opens the menu at Keybindings (read live from the compositor), `Super+/` is the same list in a buffer (`cmacs-gowl-describe-keybinds`) | The menu → Keybindings; The keybind cheatsheet |
 | Record, replay and speak macros; OCR a region, pick a colour, clipboard history | `cmacs-gowl-macro-record`, `Super+Alt+r`; MCP tools `gowl_macro_*`, `gowl_screen_text`, `gowl_pick_color`, `gowl_clipboard_*` | Macros → Recording and replaying, Voice; MCP tools for macros, the screen and the clipboard |
 | AI rewrite of the selected text | `Super+e` (`cmacs-gowl-bar-rewrite-keybind`), the `ai-rewrite` bar widget; the extended widgets are listed in `cmacs-gowl-bar-default-widgets` and use cmacs-ai (`cmacs-gowl-bar-ai-widgets`) | `gowl/bar-widgets-extended.org` ([`gowl-bar.md`](gowl-bar.md)) |
+| Edit any app's text field in Emacs, or run an AI action on it | `Super+Ctrl+e` (`cmacs-gowl-edit-field`, a floating frame that writes back) and `Super+Ctrl+a` (`cmacs-gowl-ai-field`: `cmacs-gowl-ai-field-actions` — proofread, rewrite, shorten, translate…; direct chords in `cmacs-gowl-ai-field-action-keys`). `cmacs-gowl-edit-field-deny` and the redaction rules keep password managers out | `cmacs-gowl-edit-field.org`, `cmacs-gowl-ai-field.org` |
+| Stickers and emoji into any window | `Super+;` (`cmacs-gowl-stickers-key`), `Super+Ctrl+.` (`cmacs-gowl-emoji-key`); `M-x cmacs-stickers` manages the library, `cmacs-emoji-insert` in Emacs | `stickers.org`, `emoji.org` ([`gowl-stickers.md`](gowl-stickers.md)) |
+| A bar item whose content Emacs knows (a build, an LQL watch) | `cmacs-gowl-bar-slot-set`, `cmacs-gowl-bar-define-slot` | `cmacs-gowl-bar-slots.org` |
+| Windows an agent works in out of your way, shown when it is done | staged windows: MCP `stage_spawn` … `stage_ready`; you present one (`M-x cmacs-gowl-staged`, `cmacs-gowl-stage-present`, the bar toast); `desktop_present` moves a program from an agent's own desktop into yours | Staged windows ([`gowl-stage-hop.md`](gowl-stage-hop.md)); `cmacs-brigade-desktop.org` |
+| Undo what an agent did | `Super+Ctrl+z` (`cmacs-brigade-undo-key`, `M-x cmacs-brigade-undo`); agents see their own actions with MCP `action_log` / `action_undo` | `cmacs-brigade-undo.org` |
+| Named arrangements (windows, files, pages, apps, tags) to switch between | `cmacs-context-define`, `M-x cmacs-context-save` / `cmacs-context-switch`, `Super+Ctrl+c` (`cmacs-context-key`); a switch only adds and arranges, never closes | `cmacs-context.org` |
 
 Do not invent names around these: `M-x apropos RET ^cmacs-gowl-` in the running
 session, or `rg -n` the section in `gowl.org`, before writing config.
@@ -184,12 +216,26 @@ for speech output.
   wake phrase is transcribed by the small wake model and dropped. Only an
   addressed request's text goes to the chat's provider; `cmacs-voice-loop-save-directory`
   keeps WAVs only if you set it. A wake phrase of nil is an open microphone.
-- **Models.** The Linux image ships `ggml-base.en.bin` and a piper voice in
-  `/usr/share/cmacs/`. Optional and downloaded by you into your home:
-  `M-x cmacs-whisper-download-vad-model` (Silero, about 1 MB — without it an
-  energy detector is used, poor in a noisy room) and
-  `M-x cmacs-whisper-download-model RET ggml-tiny.en.bin` (cheaper wake-phrase
-  spotting).
+- **Engines.** `cmacs-speech` picks an engine per component (`stt`,
+  `stt-stream`, `wake`, `vad`, `tts`, `diarize`, `speaker-id`, …) from what is
+  installed: whisper.cpp, sherpa-onnx (in process) or piper (a subprocess).
+  `M-x cmacs-speech` (`C-c v ,`) shows what each component resolved to and
+  downloads models (`d`); `M-x cmacs-speech-describe` says which setting won;
+  `(cmacs-speech-set 'tts 'sherpa :model "…")` in `init.el` pins one. Downloads
+  are never automatic and land in `~/.local/share/cmacs/speech-models/`.
+- **What the Linux image ships** (`/usr/share/cmacs/`): whisper
+  `ggml-base.en.bin` (`stt`); sherpa models under `speech-models/sherpa/` — a
+  streaming zipformer (`stt-stream`: dictation shows words as you speak), the
+  gigaspeech keyword spotter (`wake`: the loop hears its name with a 3 MB model
+  instead of transcribing everything), Silero (`vad`), pyannote segmentation and
+  the 3D-Speaker CAM++ embedding (`diarize`, `speaker-id`); and the piper voice
+  `en_US-amy-low.onnx`.
+- **Speech output does not work out of the box.** There is no sherpa TTS model
+  in the image, and the piper voice needs a `piper` executable on `PATH`, which
+  the image does not ship either, so `tts` resolves to nothing and nothing is
+  spoken (replies, `C-c v s`, the loop's answers). Download a voice in
+  `M-x cmacs-speech` (`d` on the `tts` row, into your home) — that is the
+  user-scope fix; shipping a voice belongs in the cmacs image.
 - The old `cmacs-voice-loop-device`, `-threads`, `-vad-model`, `-voice`, … are
   obsolete aliases of `cmacs-voice-device`, `cmacs-voice-threads`, … — new
   config should use the `cmacs-voice-` names.
@@ -197,7 +243,10 @@ for speech output.
 The manuals: `cmacs-voice.org` (the engine and the `C-c v` keys),
 `cmacs-voice-loop.org` (every option, privacy, troubleshooting),
 `cmacs-voice-commands.org` (what you can say, adding commands),
-`cmacs-whisper.org`.
+`cmacs-speech.org` (engines, the model store, precedence), `cmacs-sherpa.org`,
+`cmacs-whisper.org`. "Explain that" / "move that there" (a pointed-at window as
+the referent of a spoken command) is `cmacs-deixis.org` and
+`cmacs-deixis-ask.org`.
 
 ## Camera, hand gestures and the SpaceMouse
 
@@ -234,7 +283,8 @@ VR needs a build with the `lrgvr` feature (check `emacsctl describe instance`;
 the image build enables it), an OpenXR runtime that is running, and a headset.
 Without one the frame stays a desktop 3D frame and says why on stderr. From a
 running 3D frame, `M-x cmacs-lrg-vr-start` / `cmacs-lrg-vr-stop` move it in and
-out of the headset; `M-x cmacs-lrg-vr-describe` (`C-c v ?`) reports the runtime,
+out of the headset (commands since cmacs `2aee66d`; on an older image call them
+with `M-:`); `M-x cmacs-lrg-vr-describe` (`C-c v ?`) reports the runtime,
 session state, refresh rate and bound controller profiles.
 
 What to know before touching it:
@@ -319,6 +369,39 @@ is refused until `input-recording: true` is consented to in the gowl config.
 The reference is `mcp.org`; the gowl tools are under *MCP tools for macros, the
 screen and the clipboard* in `gowl.org`.
 
+**One capability table behind every surface.** Most tools are defined once with
+`cmacs-brigade-deftool` and appear as an MCP tool (`snake_case`), a D-Bus
+`org.cmacs.Editor1.Tools.Call`, and an `emacsctl` verb:
+
+```bash
+emacsctl tool list                          # every tool on the CLI surface (--group G, --json)
+emacsctl tool describe gowl_list_clients
+emacsctl tool gowl list-clients             # the same tool, by CLI words
+```
+
+A *destructive* tool (focus, close, layout, `context_switch`, `media_submit`, …)
+is MCP-only unless it names the other surfaces, so `emacsctl tool` will not
+find it — that is deliberate, not a missing feature. A tool family that failed
+to load is reported by the MCP tool `capability_doctor` (and
+`M-x cmacs-capability-doctor`), never silently absent. Full list:
+`cmacs-capability-reference.org`; the model: `cmacs-capability.org`.
+
+What an agent connected this way should expect:
+
+- **Redaction is on by default** (`cmacs-redact-mode`). Everything a model
+  reads through a tool, MCP, D-Bus or `emacsctl` passes the journal's filter
+  rules; excluded windows, buffers, files and URLs are simply absent, and
+  nothing says a rule fired. A filter file that does not parse withholds
+  *everything* until fixed. `M-x cmacs-redact-test` checks a rule
+  (`cmacs-redact.org`).
+- **Destructive tools are logged and undoable**: `Super+Ctrl+z` for the person,
+  `action_log` / `action_undo` for the agent's own actions.
+- **Evals cannot prompt.** `eval` over MCP, D-Bus or `emacsctl` binds
+  `inhibit-interaction`; a form that reaches the minibuffer errors.
+- **Under `emacs --gowl` every eval runs on the compositor's thread.** Keep
+  them tiny and read-only; an eval that hangs or signals takes the whole
+  session down. Prefer a dedicated tool.
+
 The socket lives in `$XDG_RUNTIME_DIR` as `cmacs-mcp-<pid>.sock`. When that
 path would not fit a `sockaddr_un` (108 bytes) — typically with no
 `XDG_RUNTIME_DIR`, so GLib falls back to a deep cache directory — newer cmacs
@@ -327,6 +410,25 @@ older ones bound a truncated path and mcp-glib failed with "Cannot identify
 bound socket". `cmacs-mcp` with no arguments scans only `$XDG_RUNTIME_DIR`, so
 for a socket in the fallback directory pass it explicitly:
 `cmacs-mcp --socket "$(emacsctl eval '(cmacs-mcp-socket-path)' -o raw | tr -d '"')"`.
+
+## Other subsystems worth knowing
+
+| Want | Entry point | Manual |
+|---|---|---|
+| A record of what you worked on (focused window, buffer, URL, agent runs), queryable | `cmacs-journal-mode` — **off by default**, text only, day files under `$XDG_STATE_HOME/cmacs/journal`; `M-x cmacs-journal-report`, `cmacs-journal-at`, `cmacs-journal-forget`; agents get no rows unless `cmacs-journal-expose-to-agents` | `cmacs-journal.org` |
+| "Put me back where I was an hour ago"; the day's note into PARA dailies | `M-x cmacs-journal-restore` (a plan you confirm), `M-x cmacs-journal-daily` (`cmacs-journal-daily-directory`); both refuse an agent or RPC caller | `cmacs-journal-restore.org`, `cmacs-journal-daily.org` |
+| Query files, logs, git, the journal or editor state | LQL: `M-x cmacs-lql-repl`; standing queries that fire on change (`cmacs-lql-watch-add`), charts, Org dashboards; MCP `lql_query`, `lql_chart`, `lql_watch` | `lql.org`, `cmacs-lql-watch.org`, `lql-charts.org`, `lql-dashboards.org` |
+| The same language from a shell | `/usr/bin/lql 'QUERY' FILE…` (`lql --formats`, `-F` to follow logs) — shipped by the cmacs image | `deps/libre-query-language/` |
+| The Tallow language (C-emitting) | `/usr/bin/tallow` (`render`, `check`, `build`, `run`, `test`, `repl`), `tallow-lsp`, `tallow-dap`; `M-x cmacs-tallow-run`, `-check`, `-build` | `tallow.org`, `deps/tallow/` |
+
+`lql`, `lql-language-server`, `tallow` and its tools come from the cmacs image,
+not from a package, so they are absent wherever cmacs is not (`nucleus`, for one), and they
+move with cmacs, not with `packages.yaml`.
+
+cmacs's own agent skill (`/cmacs`, a map of all ~50 subsystems with their safety
+rules) lives in the cmacs source tree (`skills/cmacs/`) and is **not shipped in
+the image**; with a cmacs checkout, `make install-skill` installs it into your
+home for every harness. This guide covers what matters on Immutablue.
 
 ## The manuals are on the machine
 
@@ -363,10 +465,21 @@ dropped, so ai-glib's `docs/cli.org` is `deps/ai-glib/cli.org` and podomation's
 `deps/` submodules — cmacs links in its own copies, and where it ships the
 same files (podomation and bacon modules) the image installs immutablue's over
 them — so they can be newer or older than their manual here. Compare before
-assuming: cmacs `c4ff11f` pins ai-glib `adc932d`, older than the `ai` 0.9.1
-the image builds, so its manual has no `benchmark.org` or `decisions.org`
-(`ai benchmark`, the TypeSafe and Ollama decision backends); cmacs `28957a8`
-moved its ai-glib, bacon and podomation pins up to immutablue's. Before citing `deps/ai-glib/`
+assuming. As of cmacs `2aee66d`:
+
+- cmacs pins ai-glib 0.16.2 (`587ad11`), two Claude Code fixes ahead of the
+  `ai` 0.16.0 (`4a49af6`) the image builds: a turn Claude Code runs by itself
+  after background work is delivered, and a result marked `is_error` ends the
+  turn as an error. `cmacs-ai-harness-background-wait` relies on the first, so
+  only cmacs has it.
+- cmacs pins podomation `5d41d8a`, whose `deps/podomation/modules/container.org`
+  documents `create`'s `selinux_level` and `init` parameters. The image copies
+  immutablue's podomation (`ba15fd4`) over cmacs's modules, so **neither the
+  `podomation` binary nor cmacs's embedded engine accepts them** — the manual
+  is ahead of the module that loads.
+- bacon and mcp-glib are the same commits on both sides.
+
+Before citing `deps/ai-glib/`
 for `ai` itself, compare `ai --version` and the `ai-glib` entry in
 `/usr/immutablue/deps/dep_info.json` with what the doc describes; a missing doc
 (ai-glib's `voice.org` or `projects.org` on an image whose cmacs predates 0.6.0,
@@ -375,21 +488,26 @@ recorded commit is the reference.
 
 | Component | cmacs-side docs | Its own docs, embedded |
 |---|---|---|
-| ai-glib | `cmacs-ai.org`, `cmacs-ai-harness.org`, `ai-brigade/` | `deps/ai-glib/` |
+| ai-glib | `cmacs-ai.org`, `cmacs-ai-harness.org`, `cmacs-ai-0.13.org` (ACP, steering, limits), `cmacs-ai-images.org`, `cmacs-ai-media.org`, `libresearch.org`, `ai-brigade/`, `cmacs-brigade-desktop.org`, `cmacs-brigade-undo.org` | `deps/ai-glib/` |
 | bacon | `bacon.org` | `deps/bacon/` |
 | crispy | `crispy.org`, `api.org` | `deps/crispy/` |
 | clawtilla | `clawtilla.org` | `deps/clawtilla/` |
 | libreclaw | `libreclaw/` | `deps/libreclaw/` |
 | gowl | `gowl.org`, `gowl/` (`bar-widgets*.org`, `multi-display.org`, `screenshot-recording.org`, `clipboard-sync.org`) | `deps/gowl/` (`hotkey.org`, `gabbrev.org`, `transitions.org`, `ipc.org`, …) |
-| voice (whisper, piper) | `cmacs-voice.org`, `cmacs-voice-loop.org`, `cmacs-voice-commands.org`, `cmacs-whisper.org`, `cmacs-piper.org` | `deps/piper/` |
+| voice (whisper, sherpa-onnx, piper) | `cmacs-speech.org`, `cmacs-sherpa.org`, `cmacs-voice.org`, `cmacs-voice-loop.org`, `cmacs-voice-commands.org`, `cmacs-whisper.org`, `cmacs-piper.org`, `cmacs-deixis.org` | `deps/piper/` |
 | camera, hand tracking, SpaceMouse | `cmacs-camera.org`, `cmacs-spacemouse.org` | — |
 | gsurf | `cmacs-gsurf.org` | `deps/gsurf/` |
 | libregnum | `cmacs-libregnum.org`, `cmacs-lrgterm.org` (the 3D scene and the VR mode), `cmacs-lrgterm-3d-roadmap.org` | `deps/libregnum/` |
 | podomation | `podomation.org` | `deps/podomation/` |
+| LQL | `lql.org`, `cmacs-lql-watch.org`, `lql-charts.org`, `lql-dashboards.org` | `deps/libre-query-language/` |
+| tallow | `tallow.org` | `deps/tallow/` |
+| capability table, redaction, journal, contexts | `cmacs-capability.org`, `cmacs-capability-reference.org`, `cmacs-redact.org`, `cmacs-journal*.org`, `cmacs-context.org` | — |
 
 Also embedded: `cad-glib`, `graylib`, `manifold`, `mcp-glib`, `orm-glib`,
 `piper`, `screensavers`, `yaml-glib`. Other cmacs topics worth knowing:
-`overview.org`, `api.org`, `dbus/`, `emacsctl/`, `mcp.org`, `evil.org`.
+`overview.org`, `api.org`, `dbus/`, `emacsctl/`, `mcp.org`, `evil.org`,
+`stickers.org`, `emoji.org`, `cmacs-gowl-edit-field.org`, `cmacs-gowl-ai-field.org`,
+`cmacs-gowl-bar-slots.org`, `perf.org` (benchmarking the editor).
 
 Check with `ls` before citing a file: the tree matches the installed build. A
 component added to cmacs after that build — clawtilla on older images — has no
@@ -429,13 +547,18 @@ journalctl --user -b -t emacs   # what cmacs wrote to stderr
 | An HTTP-provider chat's `glob`/`grep` froze Emacs | tool walk started in `$HOME` over a network mount | newer cmacs and ai-glib resolve against the chat's directory, skip mount points and run off the command loop; `C-c C-k` cancels |
 | A feature or command does not exist | not compiled into this build | `emacsctl describe instance`, then the manual for the installed version |
 | `emacs --gowl` died with SIGSEGV in `pixman_region32_copy` under `wlr_scene_output_build_state` | cmacs before `46c2bf7`: gowl DEFUNs (`gowl-set-tags`, `gowl-toggle-client-fullscreen`, …) changed the scene from Emacs's thread without the compositor lock | update the image; [`crash-analysis.md`](crash-analysis.md) to confirm the stack |
-| The voice loop never wakes | the wake model mishears the name, or the detector hears nothing | `M-x cmacs-voice-loop-status`; check the lighter turns `Voice:hearing` when you talk; install the VAD model; lower `cmacs-voice-loop-wake-threshold` (0.75) or add the misspelling as another phrase |
+| The voice loop never wakes | the keyword spotter (the image ships one) cannot spell the name, the whisper wake model mishears it, or the detector hears nothing | `M-x cmacs-voice-loop-status`; check the lighter turns `Voice:hearing` when you talk; `(cmacs-sherpa-kws-tokenize …)` shows how the spotter spells a phrase; set `cmacs-voice-loop-use-keyword-spotter` nil to fall back to text matching; lower `cmacs-voice-loop-wake-threshold` (0.75) or add the misspelling as another phrase |
+| Nothing is ever spoken — no replies, `C-c v s` silent | the image has no sherpa TTS model and no `piper` executable, so `tts` resolves to nothing | `M-x cmacs-speech`: the `tts` row is empty; `d` on it downloads a voice into your home. `(cmacs-piper-supported-p)` is nil without `piper` on `PATH` |
 | The voice loop answers itself | speakers reach the microphone | the echo-cancel config above, a headset, or `cmacs-voice-loop-tts-gating 'mute` |
 | A microphone choice is ignored (cmacs before `ddede24`) | the hint was set as `device`, which `pipewiresrc` does not have | newer cmacs passes it as `target-object`; use the PipeWire node name |
 | SpaceMouse does nothing | no `spacenavd` (not in the image), or the feature is missing | `M-x cmacs-spacemouse-describe`; add `spacenavd` to `packages.yaml` and enable its service |
 | `cmacs-handtrack-mode` says hand tracking is not available | no onnxruntime in this build, or the models are not downloaded | `(cmacs-handtrack-available-p)`; `M-x cmacs-handtrack-download-models` |
 | freebsd-be: bacon's `cmacs_gi` (or another program) cannot load `libcmacs-api.so` | a `cmacs:freebsd-15.1` image built before cmacs `28957a8` did not register `/usr/local/lib/cmacs` with the loader | update the image; check `ls /usr/local/libdata/ldconfig/cmacs` and `ldconfig -r \| grep cmacs`; for one process, `LD_LIBRARY_PATH=/usr/local/lib/cmacs` |
 | Keybinds and rules vanished after a config reload | `(gowl-reload-config)` with no argument resets to built-in defaults | reload with the YAML path, or re-run the Elisp that set them |
+| An agent's tool call or MCP read shows no such window, buffer or file, though it is open | redaction: it matched a journal filter rule and is withheld without a word | `M-x cmacs-redact-test` on it (you, not the agent); a filter YAML that does not parse withholds everything |
+| `emacsctl tool …` says no such tool, though MCP has it | a destructive tool is MCP-only unless it names other surfaces | use MCP, or Elisp as the person; `emacsctl tool list` shows what the CLI has |
+| A tool family is missing from MCP | its Lisp failed to load | MCP `capability_doctor` or `M-x cmacs-capability-doctor` |
+| A media job stays `pending` | paid jobs wait for a person | `M-x cmacs-ai-media`, `a` on the row; an agent cannot approve, and must never resubmit an `unknown` job |
 | A gowl macro is refused every time | it faulted or timed out once and is held back, across restarts | `M-x cmacs-gowl-macro-list-macros` (`c` on a line) or `M-x cmacs-gowl-macro-clear` releases it; fix the macro first — the log says what killed it |
 | The session returns to the login screen, an Electron app forgets its login, Super keys are dead, keys are stuck in an embedded client | the compositor side | [`gowl.md`](gowl.md#troubleshooting) |
 | A gsurf buffer eats keystrokes | the page has focus | [`gsurf.md`](gsurf.md#troubleshooting) |

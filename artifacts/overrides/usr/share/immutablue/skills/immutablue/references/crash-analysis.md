@@ -20,7 +20,11 @@ often the whole answer.
 `immutablue analyze_crash` collects this into an ephemeral working directory under
 `~/.cache/immutablue/crash-analysis/` and opens it in `ai-tui`, so the analysis is
 a conversation you can keep asking questions in rather than a single answer. The directory is
-yours to write in; it is disposable and is not part of the system.
+yours to write in; it is disposable and is not part of the system. On images
+before immutablue `cbf2e18` its probe of `ai-tui --help` could lose a
+`pipefail` race and print "this image's ai-tui predates piped prompts" with a
+one-shot answer although `ai-tui` was new enough; run it again, and
+`immutablue ai_defaults` ("piped prompt: supported") says which is true.
 
 ## Rule out the boring causes first
 

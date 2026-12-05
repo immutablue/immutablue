@@ -8,6 +8,12 @@ immutablue                                    # every recipe, with its one-line 
 grep -n -A 20 '^recipe_name' /usr/libexec/immutablue/just/*.justfile
 ```
 
+In an interactive bash, `immutablue <TAB>` completes recipe names and, for some
+recipes, their arguments (agent names, snapshot names, crash PIDs, Windows and
+Kali instances) — from images with immutablue `6d0de7b` on; the other
+`immutablue-*` commands and `kuberblue` complete too. `rebase` deliberately does
+not complete (it would query the registry).
+
 Read a recipe before running it. Some are destructive (`crash_capture_test_panic`
 panics the kernel, `clean_system` prunes container storage) and none of them ask
 twice unless the comment says so.
@@ -94,6 +100,29 @@ Images built from immutablue `f549e2d` or earlier shipped a `Justfile` that did 
 just -f /usr/libexec/immutablue/just/09-dictation.justfile enable_dictation
 ```
 
+## 11-windows `[group('windows')]`
+
+Thin fzf front ends over `immutablue-windows`; `instance=""` means the default
+instance (or a picker). Covered in [`hardware.md`](hardware.md).
+
+| Recipe | Does |
+|--------|------|
+| `windows_create` | the interactive wizard |
+| `windows_list` / `windows_status instance=""` / `windows_doctor` | state, resources, ports, USB; readiness and isolation; host and instance checks |
+| `windows_start` / `windows_stop` / `windows_connect` `instance=""` | lifecycle; `connect` opens the RDP desktop, starting the VM if needed |
+| `windows_pause` / `windows_resume` `instance=""` | freeze the vCPUs (RAM stays allocated) and continue |
+| `windows_edit instance=""` | fzf menu over cores, RAM, disk, network, … |
+| `windows_snapshot instance="" name=""` / `windows_rollback instance="" name=""` | reflinked disk snapshot (name defaults to the time); roll back, keeping the current disk |
+| `windows_share_add instance=""` | share a host folder |
+| `windows_usb_list` / `windows_usb_attach instance=""` / `windows_usb_detach instance=""` | USB passthrough pickers |
+
+## 12-kali `[group('kali')]`
+
+`kali_tiers`, `kali_create name tier="essentials"`, `kali_list`,
+`kali_shell name`, `kali_remove name` (keeps the workspace) — front ends over
+`immutablue-kali`, which also has `run NAME -- CMD`, `stop`, `update` and
+`doctor`. Covered in [`hardware.md`](hardware.md). Linux only.
+
 ## Variant justfiles
 
 These exist only on the variant that ships them:
@@ -107,7 +136,17 @@ These exist only on the variant that ships them:
 
 Kuberblue is a Kubernetes node with its own setup flow; read
 `/usr/libexec/immutablue/just/30-kuberblue.justfile` and
-`/usr/kuberblue/cluster.yaml` before touching any of it.
+`/usr/kuberblue/cluster.yaml` before touching any of it. Since immutablue
+`68091b1`: `kube_mcp_serve` (`kuberblue mcp-serve`) runs
+`/usr/bin/mcp-kuberblue-glib` over stdio — before, it looked for a binary that
+was never shipped and always failed — and that server's secrets tool returns
+only key names, never decrypted values (older images returned the whole
+decrypted document); `on_boot` uncordons a node only when `on_shutdown`
+cordoned it; `kube_init`/`kube_join` unmask and enable kubelet first; and an
+`ha` control-plane refuses to initialize without Tailscale and
+`networking.tailscale.tag` in `cni.yaml`, rather than starting a second cluster.
+CRI-O is Fedora's `cri-o<minor>` package from `rpm_kuberblue` (the pinned 1.32
+binary did not start on Fedora 45).
 
 ## Not recipes, but on `PATH`
 
@@ -121,4 +160,6 @@ Kuberblue is a Kubernetes node with its own setup flow; read
 | `immutablue-agents` | what the agent recipes wrap |
 | `immutablue-libvirt-manager` | what the libvirt recipes wrap |
 | `immutablue-nvidia-setup` | what the cyan `nvidia_*` recipes wrap (44+ cyan only) |
+| `immutablue-windows` | Windows VMs in rootless podman — what the `windows_*` recipes wrap; far more than they expose (`set`, `app`, `share`, `usb --port/--id`, `clone`, `logs`) |
+| `immutablue-kali` | Kali instances in rootless podman — what the `kali_*` recipes wrap |
 | `immutablue-script-orchestrator <mode>` | runs the hook directories — [`automation.md`](automation.md) |

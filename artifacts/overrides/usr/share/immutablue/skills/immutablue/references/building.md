@@ -32,6 +32,26 @@ make PLATFORM=linux/arm64 build
 `NUCLEUS=1` (headless), `KINOITE=1`/`SERICEA=1` (other desktops), `ASAHI=1`
 (Apple Silicon), `NIX=1`, `ZFS=1`, `LTS=1` are the rest.
 
+The default base is `CURRENT` in `makefiles/00-variables.mk` — Fedora **45**
+since immutablue `0bd4130` (44 before); CI builds the current and the previous
+release (45 and 44), so 43 images are no longer published. A new release needs
+its own entries in `packages.yaml`: `lts_version`, `repo_urls*` (COPRs),
+`rpm_url` (RPM Fusion), `rpm_kuberblue.<ver>` (`cri-o`, `cri-tools`,
+`kubernetes` at one minor) and `zfs_rpm_url.<ver>`. A base bump can also drop
+`-devel` packages the old base happened to carry (WebKitGTK 6.0 left with 45, and
+gsurf's GTK4 backend with it) — name them in `packages.yaml` rather than rely on
+the base.
+
+**ZFS follows OpenZFS, not Fedora.** `ZFS=1` and `TRUEBLUE=1` install the
+`zfs_rpm_url.<VERSION>` release RPM and build DKMS against the image's kernel.
+With no entry for the release, `ZFS=1`/`TRUEBLUE=1` stop with "ZFS requested but
+packages.yaml has no zfs_rpm_url", while `LTS=1` (which adds ZFS when it can)
+warns and builds without it. OpenZFS also lags Fedora's *own* kernel (2.4.4
+stops at 7.2, Fedora 44 runs 7.3), so CI builds ZFS only with the LTS kernel:
+since immutablue `49dd581` the plain `44`/`45` tags ship **without** ZFS (they
+were `ZFS=1` builds before); `-lts` and `-trueblue` keep it. `ZFS=1` remains a
+make flag and fails at DKMS when the kernel is too new.
+
 ### Backends: the OS underneath
 
 Immutablue is the configuration and packages on top; the operating system
@@ -95,7 +115,8 @@ sudo podman login quay.io                            #   root in the VM pushes
 The FreeBSD-specific stages are `11-freebsd-system.sh` (bash links, read-only
 `/usr`, `pf` + `immutablue_podman_pf` for podman NAT, `immutablue_procfs`,
 `immutablue_containers`, the devfs `ttyv0 -> tty0` link ConsoleKit2 needs, and
-`/usr/local/libdata/pkgconfig` links for the in-house projects' `.pc` files),
+`/usr/local/libdata/pkgconfig` links for the in-house projects' `.pc` files,
+and `ntpd` with `ntpd_sync_on_start` — images before `a216b45` kept no time),
 `31-freebsd-ports.sh` and `61-freebsd-desktop.sh`. **Patched ports:**
 `backends/freebsd-be/ports/<category>/<port>/` holds extra patches (today
 `sysutils/consolekit2`, without which the GNOME lock screen never unlocks); the
@@ -185,7 +206,7 @@ make build
 make test
 ```
 
-`DEPS_IMAGE` defaults to the configured dependency tag, normally `quay.io/immutablue/immutablue:44-deps`. Supply `DEPS_IMAGE=repository@sha256:<actual-digest>` to reuse a known published artifact without a tag lookup. Resolution failures stop the build before either engine runs. Direct Containerfile builds must provide the digest argument and generate `.image-source.json` themselves.
+`DEPS_IMAGE` defaults to the configured dependency tag, normally `quay.io/immutablue/immutablue:<VERSION>-deps` (`45-deps` by default). Supply `DEPS_IMAGE=repository@sha256:<actual-digest>` to reuse a known published artifact without a tag lookup. Resolution failures stop the build before either engine runs. Direct Containerfile builds must provide the digest argument and generate `.image-source.json` themselves.
 
 Fedora host tools for this workflow and its host checks: `bash`, `git`, `jq`, `yq`, `skopeo`, `make`, `ShellCheck`, and `just`, alongside the existing container build tools.
 
@@ -294,7 +315,7 @@ call `backend_pkg_install`, `backend_svc` and the rest, and test
 | `00-pre.sh` | before anything |
 | `10-copy.sh` | overrides and prebuilt deps into the image |
 | `20-add-repos.sh` | third-party repos (set to priority 200, below Fedora's 99) |
-| `29-kernel-zfs-nvidia.sh` *(fedora-bootc)* | udev rules, akmods, LTS kernel, kernel versionlock, ZFS DKMS, `rpm_url`, cyan NVIDIA |
+| `29-kernel-zfs-nvidia.sh` *(fedora-bootc)* | udev rules, akmods, LTS kernel, kernel versionlock, ZFS DKMS (and the `mount.zfs -s` wrapper, real helper in `/usr/libexec/immutablue/zfs/` and the initramfs, so `bootc update` can remount a ZFS root), `rpm_url`, cyan NVIDIA |
 | `30-install-packages.sh` | package installation, and binaries fetched from releases |
 | `31-post-urls.sh` *(fedora-bootc)* | `rpm_post_url` |
 | `32-kernel-zfs.sh` *(arch-bootc)* | the kernel — `linux`, or `linux-lts` for `LTS`/`TRUEBLUE` (no `packages.yaml` list names one); `ZFS`/`LTS`: ArchZFS repo (vendored key, `SigLevel = Required TrustAll`), prebuilt `zfs-<kernel>` else `zfs-dkms`, ZFS units enabled — a kernel ArchZFS/OpenZFS doesn't support yet fails the build here |
@@ -310,11 +331,17 @@ call `backend_pkg_install`, `backend_svc` and the rest, and test
 | `80-initramfs.sh` | regenerate and verify the initramfs; `SKIP=initramfs` skips it |
 | `90-post.sh` | variant justfile imports, image-info.json, dconf update, cleanup |
 | `91-fedora-post.sh` *(fedora-bootc)* | release the kernel versionlock |
+| `92-iso-repos.sh` *(fedora-bootc)* | link `fedora.repo`/`fedora-updates.repo` from `/usr/share/dnf5/repos.d` into `/etc/yum.repos.d` (Fedora 45 moved them; bootc-image-builder reads only `/etc`, so `make iso` found no packages) |
 | `99-common.sh` | shared helpers — **sourced**, not run |
 
 Always source `99-common.sh`, and use `set -euxo pipefail`. That last point has
 teeth: a pipeline ending in `grep` exits non-zero when it matches nothing, which
 under `-e` aborts the whole build. Append `|| true` where a non-match is legal.
+The reverse trap is `producer | grep -q`: `grep -q` exits at the first match,
+the producer can die of SIGPIPE, and under `pipefail` a match reads as a miss.
+The tree now writes `grep … > /dev/null` at the end of pipelines (immutablue
+`c9ecffb`, `cbf2e18`; `tests/test_install_guards.sh` runs the disk guards
+against slow stub tools) — keep it that way.
 
 Release URLs and their pinned checksums belong in `99-common.sh` next to the
 existing ones, with `_x86_64`/`_aarch64` variants selected by `MARCH`.
@@ -332,12 +359,44 @@ every one of these refuses on `DISTROLESS=1`:
 
 | Target | Produces |
 |--------|----------|
-| `make iso` / `make iso-config` | an installer ISO; `anaconda-iso` for the Anaconda flavour. On `arch-bootc` / `freebsd-be` it runs `backends/<b>/make-iso.sh` instead: a live ISO whose text installer lays the image onto disk (`bootc install to-disk` from an OCI layout on the ISO / `install-disk.sh --source-root /`); `ISO_AUTOINSTALL=<disk>` makes it unattended. The freebsd-be installer (below) takes several disks |
+| `make LIVE=1 iso` | fedora-bootc desktop images only: a live GNOME session with Anaconda that installs the image carried on the ISO, then tracks its registry ref — see below |
+| `make iso` / `make iso-config` | an installer ISO; `anaconda-iso` for the Anaconda flavour. A kuberblue ISO uses `kickstart/kuberblue-default.ks`, which locks every account: pass `ISO_SSH_KEY=<public key file>` (or `ISO_SSH_KEY=none`, e.g. keys from cloud-init) or the build stops (immutablue `68091b1`). On `arch-bootc` / `freebsd-be` it runs `backends/<b>/make-iso.sh` instead: a live ISO whose text installer lays the image onto disk (`bootc install to-disk` from an OCI layout on the ISO / `install-disk.sh --source-root /`); `ISO_AUTOINSTALL=<disk>` makes it unattended. The freebsd-be installer (below) takes several disks |
 | `make qcow2` / `make qcow2-config` | a VM disk; `qcow2-config` prompts for user, password, wheel, SSH key |
 | `make raw` / `make vhd` / `make vmdk` | disk images for bare metal, Hyper-V, VMware |
 | `make ami` / `make gce` | cloud images, with `push_ami` / `push_gce` to upload |
 | `make LIMA=1 qcow2 && make lima` | a Lima VM definition; then `lima-start`, `lima-shell`, `lima-stop`, `lima-delete` |
 | `make run_qcow2` / `run_iso_qemu` / `run_raw_qemu` | boot the artefact in QEMU locally |
+
+**The fedora-bootc live ISO (`LIVE=1`).** `backends/fedora-bootc/make-live-iso.sh`
+builds `live/Containerfile` (livesys, anaconda-live/WebUI, dracut-live) on top of
+the image, and writes `iso/immutablue-<tag>-live.iso`: the live session as
+`liveuser` (no password), the image as a zstd OCI layout at `/image` that
+Anaconda installs offline (`ostreecontainer --transport=oci`) before pointing the
+system at the registry ref, shim + GRUB for UEFI/Secure Boot and GRUB for BIOS in
+one hybrid ISO. The image must be in local storage (`make build` or `podman pull`);
+only podman is needed on the host. It refuses a `nucleus` tag.
+
+```bash
+make LIVE=1 iso
+make LIVE=1 TRUEBLUE=1 VERSION=44 iso                 # adds the root-on-ZFS installer
+make LIVE=1 LIVE_NAME="Hyacinth Macaw" iso            # --name: volume label, boot menu, Anaconda, ZFS launcher
+make LIVE=1 ISO_AUTOINSTALL=/dev/vda iso              # tests only: wipes the disk at boot -> *.autoinstall-test.iso
+make LIVE=1 TRUEBLUE=1 VERSION=44 ISO_AUTOINSTALL="/dev/vda /dev/vdb" ISO_AUTOINSTALL_LAYOUT=mirror iso
+```
+
+Anaconda cannot create ZFS pools, so the live ISO of an image with ZFS (`ZFS`,
+`LTS`, `TRUEBLUE`) also ships `immutablue-zfs-install` and an "Install
+Immutablue on ZFS" launcher (zenity, `immutablue-zfs-install-gui`): stripe,
+mirror or raidz1/2/3, optional native encryption (aes-256-gcm, passphrase asked
+by the initramfs), pool `zimmutablue` by default. Each disk gets BIOS boot, a
+512M ESP, a 2G ext4 `/boot` (GRUB cannot read ZFS) and a ZFS member;
+`<pool>/ROOT/immutablue` is `/`, `<pool>/home` is `/var/home`. `bootc install
+to-filesystem` rejects ZFS, so it deploys with `ostree container image deploy`
+and `bootupctl backend install`, and pins a per-machine hostid (`spl_hostid=`
+karg + `/etc/hostid`) because the image's initramfs carries its build host's.
+The installed system updates and rolls back like any bootc system. The live
+session never imports a machine's pools (its initramfs omits `zfs`; the
+`zfs-import-*`/`zfs-mount` units are disabled there).
 
 **The freebsd-be installer.** `make FREEBSD=1 iso` builds in the builder VM and
 copies `iso/immutablue-<tag>.iso` back. The live ISO runs a `bsddialog`
@@ -391,6 +450,10 @@ bash tests/run_tests.sh --suite regressions
 ./tests/test_backend_contract.sh    # every backend implements the interface
 ./tests/test_backend_dispatch.sh    # immutablue-backend verbs against stub tools
 ./tests/test_artifacts.sh           # every override file reached the image intact (minus the backend's drops_overrides)
+./tests/test_windows_cli.sh         # immutablue-windows against stub podman/udev/FreeRDP
+./tests/test_kali_cli.sh            # immutablue-kali against stub podman
+./tests/test_bash_completions.sh    # every shipped completion loads and completes
+./tests/test_install_guards.sh      # the installers' disk guards, with slow stub tools
 ./tests/test_container.sh
 ```
 

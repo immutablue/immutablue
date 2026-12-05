@@ -110,6 +110,27 @@ before answering from memory. See [`cmacs.md`](cmacs.md).
 | Workspace switch cuts instead of animating | no transition module loaded (standalone gowl loads none) | [`gowl.md`](gowl.md) |
 | Screen share black or frozen | image's gowl predates 8512361 — update | [`gowl.md`](gowl.md) |
 | Clipboard history empty under standalone gowl | image's gowl predates 720b394 — update | [`gowl.md`](gowl.md) |
+| `:fire` / `;sticker` in Super+space says *Emoji/Stickers are off* | standalone gowl: enable `modules: emoji:` / `stickers:` and `gabbrev:` | [`gowl-stickers.md`](gowl-stickers.md) |
+| A sticker or emoji is copied instead of pasted | `gowl-msg sticker-rule-test APP_ID` / `emoji-rule-test APP_ID` | [`gowl-stickers.md`](gowl-stickers.md) |
+| `gowl-sticker: command not found` | image built before libarchive was a deps build dependency, or freebsd-be — update the image | [`gowl-stickers.md`](gowl-stickers.md) |
+| An agent's window is invisible / not in `windows.list` | it is staged: `gowl-msg -c stage.list`, `window.present` | [`gowl-stage-hop.md`](gowl-stage-hop.md) |
+| `gowl-hop migrate` refused or failed | `-32002`: target lacks a protocol (`--compat`) or GPU; `-32000`: wrong socket path — the program is unharmed | [`gowl-stage-hop.md`](gowl-stage-hop.md) |
+| Keys from `wtype` / an on-screen keyboard reach no app (no physical keyboard) | `force-seat-keyboard: true` | [`gowl.md`](gowl.md) |
+| A gamepad remap or virtual pad does nothing | `gowl-msg inputremap-devices`, `inputremap-status` `pad-error` (`/dev/uinput` access) | [`gowl-macros.md`](gowl-macros.md) |
+| gsurf lost its address bar, tabs and vim keys after a config edit | the user file's `modules:` block replaces the built-in one | [`gsurf.md`](gsurf.md) |
+| `gsurfctl` finds no instance | cmacs's embedded browser has no control socket; `control.enabled: false` | [`gsurf.md`](gsurf.md) |
+| gsurf logs out of every site on each launch | `containers` with `new_tab: temporary` | [`gsurf.md`](gsurf.md) |
+| `zfs`/`zpool` gone after an update on a plain tag | plain tags ship without ZFS since immutablue 49dd581 — `immutablue rollback`, then `immutablue rebase <ver>-lts` or `-trueblue` | [`updates.md`](updates.md) |
+| `immutablue-windows connect`: black window | `noopenh264` stub (image before 76662b5) — update; meanwhile instance `rdp_args: ["/gfx:AVC420:off,AVC444:off"]` | [`hardware.md`](hardware.md) |
+| cyan: GNOME on simpledrm, "Renaming of /etc/ld.so.cache~ … failed" | linker-cache race (image before 6ec044e) — reboot, update | [`hardware.md`](hardware.md) |
+| `install_distrobox` hangs in `distrobox-export` | `bin_export` names a missing binary (image before 35380ad) — interrupt, update | [`updates.md`](updates.md) |
+| root-on-ZFS install drops to emergency shell: pool "previously in use from another system" | the live ISO imported the pool (ISOs before 14dc626) — `zpool import -f -N <pool> && zpool export <pool>`, reboot | [`building.md`](building.md) |
+| `make iso` on Fedora 45 finds no packages | image before 92-iso-repos.sh (a7b059d) — rebuild the image | [`building.md`](building.md) |
+| kuberblue: `kuberblue mcp-serve` "not found" | image before 68091b1 — update | [`recipes.md`](recipes.md) |
+| cmacs never speaks (no replies, `C-c v s` silent) | `M-x cmacs-speech`: the `tts` row is empty — the image has no TTS voice or `piper` | [`cmacs.md`](cmacs.md) |
+| An agent cannot see a window/buffer that is open | cmacs redaction withholds it silently; `M-x cmacs-redact-test` | [`cmacs.md`](cmacs.md) |
+| `Redirect refused (HTTP 30x)` from `ai` or a podomation module | credentialed requests no longer follow redirects; configure the final URL | [`configuration.md`](configuration.md) |
+| podomation `container->create` rejects `init` / `selinux_level` | documented in cmacs's manual (newer podomation pin), not in the image's module | [`cmacs.md`](cmacs.md) |
 | `emacs --gowl` dies with SIGSEGV in `pixman_region32_copy` | cmacs before 46c2bf7 — update the image | [`cmacs.md`](cmacs.md) |
 | A podomation `fs_mount` rule never fires on freebsd-be | the event source is Linux-only (podomation #1) | [`automation.md`](automation.md) |
 

@@ -46,6 +46,12 @@ On 44+ cyan with a display or GPU problem, add `immutablue nvidia_status`,
 `journalctl -b -u immutablue-nvidia.service`, `systemd-sysext status`,
 `lspci -nn | grep -i nvidia`, and whether the driver was forced with `--driver`.
 
+For a Windows VM or Kali instance, add `immutablue-windows doctor` and
+`immutablue-windows -i NAME status` (plus `IMMUTABLUE_WINDOWS_RDP_LOG=FILE` from a
+failing `app run`), or `immutablue-kali doctor`. For a ZFS problem, say whether
+the tag is plain, `-lts` or `-trueblue` (plain tags have no ZFS since immutablue
+`49dd581`) and whether root is on ZFS (`findmnt /sysroot`).
+
 For a crash, add what [`crash-analysis.md`](crash-analysis.md) produced — the
 backtrace, the signal, and the correlation work. For an update failure, the
 `immutablue-update` transcript.

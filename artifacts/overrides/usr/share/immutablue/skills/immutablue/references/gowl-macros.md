@@ -5,7 +5,7 @@ Two opt-in gowl modules that are often used together:
 | Module | What it is | Enable |
 |---|---|---|
 | `macro` | small C files compiled at runtime with crispy, loaded into the compositor, run by name | `modules: macro: {enabled: true}` |
-| `inputremap` | remap keys/buttons/wheel on **one physical device** (foot pedal, macro pad, one mouse) | `modules: inputremap: {enabled: true}` |
+| `inputremap` | remap keys/buttons/wheel/sticks on **one physical device** (foot pedal, macro pad, one mouse, a game controller), and drive virtual gamepads | `modules: inputremap: {enabled: true}` |
 
 Neither is in any default module list. With the module off, its YAML section
 and its IPC words do nothing — check that first when "nothing happens". Under
@@ -249,7 +249,7 @@ complete, commented versions.
 | `id: "VVVV:PPPP"`, or `vendor:` / `product:` (hex) | libinput ids — prefer these |
 | `name: GLOB` | libinput device name (`*`, `?`) — the only option for virtual devices |
 | `sysname: "event*"` | kernel sysname |
-| `type: keyboard \| pointer \| any` | narrows; not a criterion on its own |
+| `type: keyboard \| pointer \| gamepad \| joystick \| any` | narrows; not a criterion on its own |
 
 At least one of the first four is required — a rule that matched everything
 would claim the keyboard being typed on, so the loader refuses it. Composite
@@ -271,12 +271,77 @@ the others load. The release mirrors the press and remapped keys never
 auto-repeat in the compositor. This is what keeps a pedal a hardware remap
 under "one keypress, one action" game rules. The `macro` target (and a C or
 Elisp callback) is the deliberate exception — it runs code, so keep it out of
-the game itself. Pointer motion and touchpad scrolling are never remapped.
+the game itself. Touchpad scrolling is never remapped; pointer motion only onto a
+virtual stick (below). The continuous controller targets below are the other
+declared exception, listed by `inputremap-list` in its `continuous` field.
 
 Priority: runtime rules (`inputremap-add`) shadow config rules of the same
 name; for one input the newest matching rule that names it decides, otherwise
 the highest-priority matching rule's `unmatched:` does. Super+Escape on a
 claimed keyboard always gets through as an escape hatch.
+
+### Game controllers and virtual gamepads
+
+Linux only (evdev, uinput, inotify). Controllers are not libinput devices: gowl
+scans `/sys/class/input` (opening nothing) only while the `inputremap` module
+is active, and **opens a controller only when a rule claims it** — or read-only
+during `inputremap-identify`. Without `grab: true` the game still sees the pad.
+
+```yaml
+input-remap:
+  - name: stick-wasd                      # a keyboard-only game, played on a pad
+    match: { id: "045e:028e", type: gamepad }
+    grab: true                            # EVIOCGRAB: hide the pad from the game
+    analog: { press: 0.5, release: 0.3 }  # hysteresis for stick directions
+    map:
+      left-stick-up:    { key: KEY_W }
+      left-stick-left:  { key: KEY_A }
+      left-stick-down:  { key: KEY_S }
+      left-stick-right: { key: KEY_D }
+      pad-a:            { key: KEY_SPACE }
+      right-trigger:    { button: left }  # a bare axis = its + direction
+  - name: keypad-pad                      # a gamepad-only game, played from a keypad
+    match: { id: "1234:5678", type: keyboard }
+    unmatched: drop
+    virtual-pad: { name: keypad }         # creates "gowl virtual pad: keypad" via /dev/uinput
+    map:
+      KEY_KP8: { stick: left, y: -1 }
+      KEY_KP6: { stick: left, x: 1 }
+      KEY_KP0: { pad-button: BTN_SOUTH }
+      KEY_KPENTER: { trigger: right }
+```
+
+| Input | Meaning |
+|---|---|
+| `BTN_SOUTH`, `pad-a`/`-b`/`-x`/`-y`, `left-bumper`, `pad-start`, `left-stick-press`… | buttons (positional: `BTN_SOUTH` is the bottom face button) |
+| `ABS_X+`, `left-stick-up`, `dpad-left`, `right-trigger` | a direction or trigger as a digital press (one press per crossing) |
+| `ABS_RX`, `right-stick-x`, `left-stick-y` | a whole axis — only for `{pointer: x\|y}` or `{scroll: vertical\|horizontal}` |
+| `REL_X`/`REL_Y`, `mouse-x`/`mouse-y` | mouse motion — only for `{stick: right}` (the virtual stick follows the mouse) |
+
+| Target | Does |
+|---|---|
+| `{pointer: x}`, `{scroll: vertical}` | move the pointer / scroll while the stick is deflected (continuous) |
+| `{stick: left, x: -1}` | hold the virtual pad's stick that way while the input is held (W+D is normalised onto the unit circle) |
+| `{trigger: right, value: 1.0}`, `{pad-button: BTN_SOUTH}` | pull / hold on the virtual pad |
+
+`analog:` keys (validated at load): `deadzone`, `press`, `release` (must be
+below `press`), `invert`, `centred` (a stick reported on a 0-based axis such as
+`ABS_Z`), `pointer-speed`, `pointer-curve`, `pointer-accel`, `scroll-rate`,
+`mouse-gain`, `mouse-idle-ms`, `slant` (−60..60°, for a thumb that pushes up
+and down both toward +X), `gate` (0..1, keep a near-cardinal push one key). A
+device's `grab:` and `analog:` come from the highest-priority rule matching it.
+
+A rule declares at most one `virtual-pad:` (`name`, optional `id`, `buttons`,
+`axes`); its stick/trigger/pad-button targets are refused without one. The pad
+is created on the first press that drives it and destroyed when no rule names
+it. It needs write access to `/dev/uinput` (`getfacl /dev/uinput`); without
+it, `inputremap-status` shows `pad-error="…"` and the socket gets
+`EVENT inputremap pad-error NAME`. Reading a controller needs the udev
+`uaccess` ACL or a seat session. `gowl-msg inputremap-pads` lists virtual pads;
+`inputremap-devices` adds `axes`, `buttons`, `open`, `grabbed` for
+controllers. No rumble; the pad reports `BUS_VIRTUAL` (set a real `id:` if a
+game only accepts known controllers). Nothing new is pressed on a virtual pad
+while the session is locked.
 
 ### At runtime
 
@@ -374,4 +439,8 @@ sections of `gowl.org` in the cmacs manual.
 | Remap or macro input does nothing while locked | by design: actions, commands, callbacks and macro steps do not run on a locked session |
 | Super+Alt+r / Super+Alt+m do nothing | the `macro` module is not enabled (the binds are inert until it is) |
 | `macro-record` is refused when asked over MCP | a program recording input needs `input-recording: true`; the key itself needs no consent |
+| A gamepad rule matches nothing | not Linux, or the build had no evdev/uinput headers (`EVDEV_PADS=0`); `gowl-msg inputremap-devices` lists controllers with `type` `gamepad`/`joystick` |
+| The game still reacts to the remapped pad | add `grab: true` to the rule that decides that device |
+| A virtual pad never appears | `inputremap-status` `pad-error` — usually no write access to `/dev/uinput` |
+| A cheap pad's right stick reads as a trigger | `analog: {centred: [ABS_Z]}` |
 | Voice hears nothing or errors | `gowl-msg macro-voice status` (last-error); `gowl-stt` needs `pw-record` or `arecord` plus `whisper-cli` and a `ggml-base.en.bin` model |

@@ -19,7 +19,17 @@ description: >
   restore token, voice loop, wake word, voice command, hand tracking,
   SpaceMouse, ai benchmark, ai decide, gsurf adblock, uBlock, EasyList, filter
   list, freebsd-be, FreeBSD, bectl, boot environment, deliver.sh,
-  builder-vm.sh, install-disk.sh, GELI, raidz, mirror.
+  builder-vm.sh, install-disk.sh, GELI, raidz, mirror, emoji, kaomoji,
+  sticker, libresticker, gowl-emoji, gowl-sticker, gowl-hop, staged window,
+  stage, present window, agent desktop, move window to another compositor,
+  bar slot, gamepad, game controller, joystick, virtual gamepad, uinput,
+  force-seat-keyboard, live ISO, LIVE=1, Anaconda, root on ZFS,
+  immutablue-zfs-install, Fedora 45, immutablue-windows, immutablue-kali, Kali,
+  RDP, FreeRDP, bash completion, gsurfctl, wmux, tree tabs, browser
+  containers, gsurf hardening, dark mode, --lrg=3d, PWA, voiceprint, speaker
+  identification, room mode, ai-voiceprint-server, ACP, Agent Client Protocol,
+  libresearch, cmacs-speech, sherpa, text to speech, journal, emacsctl tool,
+  capability_doctor, redaction, media job, lql, tallow.
   Covers reporting a confirmed Immutablue bug.
 ---
 
@@ -71,7 +81,7 @@ When something here does not match what you see, or you are asked about a
 feature this skill does not cover, check how far the image and the skill have
 drifted before answering:
 
-<!-- skill-baseline:start — reviewed 2026-10-30; update with the skill, see AGENTS.md -->
+<!-- skill-baseline:start — reviewed 2026-12-05; update with the skill, see AGENTS.md -->
 ```bash
 # CHANGED = the image and this skill were written against different commits.
 while read -r name base; do
@@ -81,40 +91,36 @@ while read -r name base; do
     else state="CHANGED"; fi
     printf '%-20s %-13s skill=%.12s image=%.12s\n' "${name}" "${state}" "${base}" "${image}"
 done <<'EOF'
-immutablue           7d2aa31a003ded87be8b0cf117fc88faa0f2693e
-ai-glib              02678e0e24cc91cae9c44244b66d2ea212ed8dfa
-bacon                f0a1c596cd454e2063b7d1149a50327eaf8c861e
+immutablue           6baebccc6f0255a20299a096066226221d79e7f5
+ai-glib              4a49af655f2eac0b6c3dce792eafbf2e2947c12d
+bacon                1058ae3a0ab2c5d556cd18a62bd6248d54d3e0a0
 crispy               9b9ec4eeffb2bd84e76b91cd9196133e79fc8344
-gowl                 11a1d63de9713f02b11dca061cb179502eb1fb44
-gst                  118d542dba9d0c6f6a29fa5b540713a11476269d
-gsurf                268fb3069b5611d07f1fb0104ca8075330a49803
+gowl                 1c3f02049447d89f44aa7210d5bea24ff1e20981
+gst                  98a1ea34538805b430f740f3105c3f11abf5a57e
+gsurf                091274ede0b99e5d37d10b44bfa28eb36f910d5f
 mcp-gdb-glib         626ee15456e15b37254dcfe0482e5e35586ee4a9
-mcp-glib             80611856d89e322ee6c41a22104d496bc8158eda
-mcp-kuberblue-glib   a11bcc211e7ccebd24c412a551e73fb396b7faa8
-podomation           5fa9ec8b4061d9ef8042de4bda72a9f7701e53de
+mcp-glib             7b7abdc864987a8ec670953bb3e0093fa2cf6007
+mcp-kuberblue-glib   e6869e89e9baa604b362ce62f1121166ab90d753
+podomation           ba15fd47f42f94108d4ce3ac31878797666feb6e
 yaml-glib            46baefcef3285c74eb4155f40e993c9a13ec1fa7
 EOF
 ```
 <!-- skill-baseline:end -->
 
-Every line was fully reviewed on 2026-10-29: each component's changes since the previous baseline were read from source and written into the guides. Of note: the freebsd-be backend grew up — the in-house projects and cmacs under `/usr/local`, patched ports (ConsoleKit2, so the GNOME lock screen unlocks), podman storage on its own dataset, `deliver.sh` always pulling with progress, an installer with mirror/raidz layouts and GELI full-disk encryption, and `make FREEBSD=1` running in the builder VM ([building](references/building.md), [updates](references/updates.md), [desktop](references/desktop.md)); gowl's tag transitions, JSON-RPC wire protocol, screen-sharing portal, `menu-choose`, and the new [gabbrev](references/gowl-gabbrev.md) text expander and [hotkey](references/gowl-hotkey.md) module; gsurf's local-file addresses and uBlock/EasyList filter lists; cmacs's voice loop, camera, hand tracking and SpaceMouse; ai-glib's `ai decide` backends and `ai benchmark`. crispy, mcp-glib, yaml-glib, bacon and podomation changed for FreeBSD portability (plus podomation's Linux-only `fs_mount` noted in [automation](references/automation.md)); mcp-gdb-glib and mcp-kuberblue-glib did not change.
-
-A second review the same day brought immutablue itself up to `d280d3a` (no `deps/` pin or cmacs moved): arch-bootc gained `LTS`/`ZFS`/`TRUEBLUE` through ArchZFS and `KUBERBLUE` at the current Fedora release's Kubernetes minor; os-release is now generated per image (name, release and variant); derived images finish with `backend_finalize_derived`; trueblue's `zfs-arc-max` works for the first time; and `immutablue rebase` offers only the running backend's bootable tags (images before `2686025` list every tag); gowl moved only to `11a1d63`, a wlroots 0.19 build fix with no behaviour change on 0.20 ([building](references/building.md), [updates](references/updates.md), [packages](references/packages.md), [troubleshooting](references/troubleshooting.md)).
-
-A review on 2026-10-30 brought immutablue up to `5c0c1f4` and cmacs to `b7b8656` (no `deps/` pin moved). On freebsd-be each machine now chooses its login screen — gdm, with GNOME's lock screen, or LightDM, which also offers the gowl and CMacs Wayland sessions but under which GNOME cannot lock (Super+L says so) — in the installer or with `immutablue display_manager`; Wi-Fi works through firmware packages, `immutablue_wlan` and the networkmgr/wifimgr pickers; `immutablue_drm` loads the GPU's DRM driver; the installer creates the first user; and the ISO is a hybrid that boots when `dd`'d to a USB stick. Since then (`7d2aa31` and the commit after it): a devd rule gives Wi-Fi cards that attach late in the boot (iwlwifi, rtw88/rtw89) their `wlan0` on the first boot, and GNOME shows tray icons (networkmgr) through the Status Icons extension. cmacs's two commits only ship `cmacs.desktop` in the FreeBSD image ([desktop](references/desktop.md), [building](references/building.md), [recipes](references/recipes.md), [troubleshooting](references/troubleshooting.md)).
+Every line was fully reviewed on 2026-12-05: each component's changes since the previous baseline (immutablue `7d2aa31`, cmacs `b7b8656`) were read from source and written into the guides. Of note: Fedora 45 is the default base and 43 is no longer built; the plain tags ship without ZFS since `49dd581` (`-lts`/`-trueblue` keep it), and `make LIVE=1 iso` builds a live installer with a root-on-ZFS path ([building](references/building.md), [updates](references/updates.md)); `immutablue-windows` and `immutablue-kali` got their own justfiles ([recipes](references/recipes.md), [hardware](references/hardware.md)); gowl gained [emoji and stickers](references/gowl-stickers.md), [staged windows and `gowl-hop`](references/gowl-stage-hop.md), bar slots pushed from scripts ([bar](references/gowl-bar.md)), game controllers and virtual gamepads in the input remapper ([macros](references/gowl-macros.md)) and `force-seat-keyboard` ([gowl](references/gowl.md)); gsurf 0.6 gained `gsurfctl`, wmux panes, containers, hardening and a 3D tab space ([gsurf](references/gsurf.md)); cmacs gained ACP agents, libresearch, the speech engine, the journal and capability table, and edit-field ([cmacs](references/cmacs.md)); ai-glib's `ai-call` room mode and voiceprints ([automation](references/automation.md)); podomation's `container->logs`/`inspect` additions. bacon, gst and mcp-glib changed only in build, CI or redirect handling; crispy, mcp-gdb-glib and yaml-glib did not change.
 
 For manifests with `dependency_image`, `.deps` comes from the digest-pinned dependency container, while `.immutablue` identifies the main image checkout. Older manifests were generated from that checkout's submodules and can misidentify binaries from a separately built dependency container. Do not treat a missing entry as proof that a component is absent, or replace an artifact's recorded commit with a newer local submodule pin. See [the build guide](references/building.md) for migration and scope.
 
 cmacs is not in `dep_info.json`: it arrives from the cmacs container image, not a
 `deps/` submodule. The cmacs material in this skill was checked against cmacs
-`b7b8656deec28f0917860a8cddd4a54a9d71902f` (reviewed 2026-10-30). The manual
+`2aee66d7d85a06f33817c917d807eada424a614f` (reviewed 2026-12-05). The manual
 installed under `/usr/share/emacs/*/doc_org/cmacs/` matches the installed cmacs
 and what it links in — read that rather than diffing. Its `deps/<dep>/` docs
 follow **cmacs's own submodule pins**, which differ from immutablue's: at this
-review cmacs pinned ai-glib `02678e0e24cc`, bacon `f0a1c596cd45`, podomation
-`5fa9ec8b4061` and gowl `fa0d3e1be4bb` (the same as immutablue), but crispy
-`8116b9cf705c`, mcp-glib `ccad2035d84f`, yaml-glib `e8de6ef29a4b` and gsurf
-`f9d2b0bd421e` (all behind immutablue's). The standalone `ai`, `ai-tui`,
+review cmacs pinned bacon, mcp-glib and gowl the same as immutablue, but ai-glib
+`587ad1161713` and podomation `5d41d8aa2ef1` (both ahead of immutablue's), and
+crispy `8116b9cf705c`, yaml-glib `e8de6ef29a4b` and gsurf `4594887ab5da` (all
+behind immutablue's). The standalone `ai`, `ai-tui`,
 `podomation`, `bacon` and `gsurf` come from immutablue's `deps/` and can be ahead
 of or behind that manual — see [`references/cmacs.md`](references/cmacs.md).
 
@@ -152,8 +158,10 @@ This skill is always installed at `/usr/share/immutablue/skills/immutablue/`. If
 - [`references/updates.md`](references/updates.md) — updating, `/var` snapshots, deployment rollback, rebasing between variants
 - [`references/desktop.md`](references/desktop.md) — which session is running, polkit under gowl, dictation, and a map of the desktop guides
 - [`references/gowl.md`](references/gowl.md) — configuring gowl (YAML and C), keybinds, rules, outputs, tag transitions, the menu, `gowl-msg` and the JSON-RPC wire protocol, screen sharing/screenshot portal, and writing and loading compositor modules
-- [`references/gowl-macros.md`](references/gowl-macros.md) — gowl macros (crispy C run in the compositor, triggers, filters) and per-device input remapping (foot pedals, macro pads)
-- [`references/gowl-bar.md`](references/gowl-bar.md) — the bar: layout, widgets, and writing, loading and hot-reloading plugins
+- [`references/gowl-macros.md`](references/gowl-macros.md) — gowl macros (crispy C run in the compositor, triggers, filters) and per-device input remapping (foot pedals, macro pads, game controllers, virtual gamepads)
+- [`references/gowl-bar.md`](references/gowl-bar.md) — the bar: layout, widgets, slots pushed from scripts, and writing, loading and hot-reloading plugins
+- [`references/gowl-stickers.md`](references/gowl-stickers.md) — emoji (`:fire`) and stickers (`;name`) from the Super+space menu, `gowl-emoji`, `gowl-sticker`, the sticker library
+- [`references/gowl-stage-hop.md`](references/gowl-stage-hop.md) — staged windows (running on no screen, driven by an agent, presented when ready) and `gowl-hop` (moving a running program to another compositor)
 - [`references/gowl-gabbrev.md`](references/gowl-gabbrev.md) — text expansion (gabbrev, espanso-compatible): matches, variables, built-ins like `;today`, the expand key, usage and learning
 - [`references/gowl-hotkey.md`](references/gowl-hotkey.md) — AutoHotkey for gowl: hotkeys, remaps, CapsLock layers, modes, contexts, hotstrings, timers, C scripts
 - [`references/cmacs.md`](references/cmacs.md) — configuring cmacs (`init.el`, `init.c`, `init.bacon`), and the manuals installed on the machine
@@ -225,15 +233,16 @@ documentation:
 grep -A 30 '^recipe_name' /usr/libexec/immutablue/just/*.justfile
 ```
 
-Only some recipes carry a `[group(...)]` tag — currently `agents`, `rollback` and
-`dictation`. The rest are ungrouped and appear in the flat listing, so do not
+Only some recipes carry a `[group(...)]` tag — currently `agents`, `rollback`,
+`dictation`, `windows` and `kali`. The rest are ungrouped and appear in the flat listing, so do not
 assume a group exists for a topic: list the recipes and read the names.
 [`references/recipes.md`](references/recipes.md) is that list with a line per recipe.
 
 Recipes are spread across numbered justfiles, and that numbering is the map:
 `00-base` (install, update, doctor, services), `03-power`, `05-hardware-overrides`,
-`06-crash-capture`, `07-agents`, `08-rollback`, `09-dictation`. Variant images add
-their own (`10-cyan`, `25-asahi`, `30-kuberblue`).
+`06-crash-capture`, `07-agents`, `08-rollback`, `09-dictation`, `11-windows`,
+`12-kali`. Variant and backend images add their own (`10-cyan`, `12-freebsd`,
+`25-asahi`, `30-kuberblue`).
 
 ## Diagnosis first
 
@@ -302,6 +311,11 @@ with the detail.
 | "Drive gowl from a program" / "JSON-RPC" | `gowl-msg -c METHOD`, `gowl-msg -d` — [`references/gowl.md`](references/gowl.md) |
 | "Screen share is black / pick what to share / stop an app recording without asking" | the gowl portal; `$XDG_STATE_HOME/gowl/screencast-grants.yaml` — [`references/gowl.md`](references/gowl.md) |
 | "Talk to the desktop / hands-free commands / dictation in cmacs" | the voice loop and spoken commands — [`references/cmacs.md`](references/cmacs.md) |
+| "cmacs says nothing out loud" / "no TTS" | `M-x cmacs-speech` — [`references/cmacs.md`](references/cmacs.md), *Voice* |
+| "Name who is speaking in a room" / "enroll voiceprints" / `ai-call` room mode | `ai-call --enroll`, `speaker-model` — [`references/automation.md`](references/automation.md) |
+| "Use any ACP agent" / "libresearch as web search" | `ai -p acp`, `LIBRESEARCH_URL` — [`references/configuration.md`](references/configuration.md) |
+| "Drive cmacs from a script or agent" / "what can emacsctl do" | `emacsctl tool list`, MCP, redaction, undo — [`references/cmacs.md`](references/cmacs.md) |
+| "Activity journal" / "put me back where I was" / "contexts" / "LQL query" | [`references/cmacs.md`](references/cmacs.md), *Other subsystems worth knowing* |
 | "Camera, hand gestures, SpaceMouse" | [`references/cmacs.md`](references/cmacs.md), *Camera, hand gestures and the SpaceMouse* |
 | "Compare models / typed decisions" | `ai benchmark`, `ai decide` — [`references/configuration.md`](references/configuration.md), [`references/packages.md`](references/packages.md) |
 | "Block ads in gsurf" | `modules: adblock:` with `filter_lists:` — [`references/gsurf.md`](references/gsurf.md) |
@@ -312,6 +326,10 @@ with the detail.
 | "Remap a foot pedal / macro pad / one mouse" | `modules: inputremap:` + `input-remap:`, `gowl-msg inputremap-identify` — [`references/gowl-macros.md`](references/gowl-macros.md) |
 | "Record / replay a macro" / "run a macro by voice" | Super+Alt+r, Super+Alt+m (needs `modules: macro:`) — [`references/gowl-macros.md`](references/gowl-macros.md) |
 | "Float windows like a normal desktop" / "multibox" / "keep the pointer in a game" | `floatdesk-toggle`, `broadcast-*`, Super+g — [`references/gowl.md`](references/gowl.md) |
+| "Insert an emoji / kaomoji" / "paste a sticker" / "import a sticker pack" | `:` / `;` in Super+space, `gowl-emoji`, `gowl-sticker import` (standalone: `modules: emoji/stickers/gabbrev`) — [`references/gowl-stickers.md`](references/gowl-stickers.md) |
+| "Run a program off-screen for an agent" / "move a window from the agent's desktop to mine" | `gowl-msg -c spawn … stage=true`, `window.present`; `gowl-hop run` / `migrate` — [`references/gowl-stage-hop.md`](references/gowl-stage-hop.md) |
+| "Show a count / status from my script on the bar" | `gowl-msg bar-slot-set ID TEXT` — [`references/gowl-bar.md`](references/gowl-bar.md) |
+| "Use a gamepad as keys or a mouse" / "play a gamepad-only game from the keyboard" | `type: gamepad` rules, `virtual-pad:` — [`references/gowl-macros.md`](references/gowl-macros.md) |
 | "Add one widget to the bar" / "which bar widgets exist" | `widgets-right-add:`, the extended widget set — [`references/gowl-bar.md`](references/gowl-bar.md) |
 | "Package not in Fedora" / "a dep's feature is missing from the image" | `rpm_url*`, `rpm_post_url*`, `repo_urls*`; deps container `-devel` packages — [`references/building.md`](references/building.md) |
 | "Run cmacs in a VR headset / Steam Frame" | `emacs --lrg=3dvr`, `M-x cmacs-lrg-vr-describe` — [`references/cmacs.md`](references/cmacs.md) |
@@ -322,11 +340,20 @@ with the detail.
 | "Change the terminal font / colours / keys" | `~/.config/gst/config.yaml` — [`references/gst.md`](references/gst.md) |
 | "Configure the browser" | `~/.config/gsurf/config.yaml`, or Elisp under cmacs — [`references/gsurf.md`](references/gsurf.md) |
 | "Open a site as its own app window / launcher" | `gsurf --kiosk URL`, `gsurf --pwa [--pwa-name NAME] URL` — [`references/gsurf.md`](references/gsurf.md) |
-| "Browse gopher:// or gemini://" | standalone `gsurf` (the cmacs-embedded copy is older) — [`references/gsurf.md`](references/gsurf.md) |
+| "Open a tab / read the page in my running browser" | `gsurfctl open URL`, `gsurfctl text` (standalone gsurf only) — [`references/gsurf.md`](references/gsurf.md) |
+| "Split the browser into panes / tree-style tabs" | `modules: wmux:` / `tabs: sidebar: true`, inside the full `modules:` block — [`references/gsurf.md`](references/gsurf.md) |
+| "Keep a site logged in / separate cookie jars per site" | `modules: containers:` with `hosts:` rules; `--pwa-container` — [`references/gsurf.md`](references/gsurf.md) |
+| "Harden the browser / dark mode for every site" | `modules: hardening:` / `dark_mode:` — [`references/gsurf.md`](references/gsurf.md) |
+| "Show my tabs in 3D" | `gsurf --lrg=3d[:grid:sky]` — [`references/gsurf.md`](references/gsurf.md) |
+| "Browse gopher:// or gemini://" | `gsurf gemini://…` (standalone, and the cmacs-embedded copy since cmacs pins gsurf 0.5.12) — [`references/gsurf.md`](references/gsurf.md) |
 | "Update ai" / "`ai --update` fails" | expected on an image — update the image — [`references/packages.md`](references/packages.md) |
 | "When X happens, do Y" / "watch a container registry" | podomation — [`references/automation.md`](references/automation.md) |
 | "Repeat this prompt every N minutes" / "keep going until the tests pass" | `/loop`, `/goal`, `ai loop` — [`references/automation.md`](references/automation.md) |
 | "Run this every day / at boot / before updates" | `/etc/immutablue/scripts/…` — [`references/automation.md`](references/automation.md) |
+| "Build a live / installable ISO" / "install onto ZFS root" | `make LIVE=1 iso`; `immutablue-zfs-install` on the live ISO of a ZFS image — [`references/building.md`](references/building.md) |
+| "Upgrade to Fedora 45" / "my tag stopped updating" | `immutablue rebase 45[-variant]` — [`references/updates.md`](references/updates.md) |
+| "ZFS disappeared after an update" | plain tags dropped ZFS; roll back, rebase to `-lts`/`-trueblue` — [`references/updates.md`](references/updates.md) |
+| "Windows VM shows a black screen" | openh264 / `rdp_args` — [`references/hardware.md`](references/hardware.md) |
 | "Enable VMs" | `immutablue enable_libvirt` — [`references/hardware.md`](references/hardware.md) |
 | "Run Windows" / "flash firmware with a Windows-only tool" / "pass a USB device to Windows" | `immutablue-windows create`, `usb attach --port` — [`references/hardware.md`](references/hardware.md) |
 | "Run Kali" / "pentest tools" / "nmap, Metasploit" | `immutablue-kali create`, `shell`, `run` — [`references/hardware.md`](references/hardware.md) |

@@ -118,6 +118,30 @@ a wedged CLI holds its handler until it exits or is killed. Module docs are
 cmacs's podomation pin rather than the binary's — `podomation help-module` is
 the authority for what the installed build accepts.
 
+Module changes worth knowing, by podomation version (`podomation --version`):
+
+- **`container->logs(target, [tail], [since])`** returns the log text in
+  `stdout`/`stderr` from 1.0.2 (`tail` a count or `all`, default 100; `since`
+  an RFC 3339 time, a Unix time or `10m`); before that every log came back
+  empty. `inspect` reports `state`/`status` from 1.0.2 and `exit_code`,
+  `oom_killed` and `finished_at` from 1.0.3, so a rule can tell a crash from a
+  clean stop:
+
+  ```
+  pod containers = container->new();
+  res info := containers->on_die => container->inspect("{event->container_id}");
+  containers->on_die where info->oom_killed == "true" => log->write_error("{event->container_name} was OOM-killed");
+  ```
+
+- **A request carrying a credential never follows a redirect** (1.0.1): forge,
+  vault, chat and `network` requests with `auth_type`, a token header, a cookie
+  or `user:pass@` in the URL fail on a `3xx` with an error naming where it
+  pointed — configure the final URL. Requests without credentials redirect as
+  before. `gotify` now sends its token as a header, not in the URL.
+- `container->create`'s `selinux_level` and `init` are documented in cmacs's
+  manual (`deps/podomation/modules/container.org`) but are **not in the
+  image's module** — see [`cmacs.md`](cmacs.md#the-manuals-are-on-the-machine).
+
 **On the `freebsd-be` backend** podomation is `/usr/local/bin/podomation`
 (config is still read from `/etc/podomation/`), there is no systemd, so the
 user unit above and the `systemd` module do not apply, and `fs_mount` is
@@ -185,6 +209,41 @@ ai-call --local --call-set voice-commands=yes --call-set state-file=$XDG_RUNTIME
 | Mute from outside | `kill -USR1 $(pidof ai-call)` toggles mute on every live session; `state-file` is a JSON file rewritten atomically (0600) with `state`, `muted`, `heard`, `said`, for a display beside the speaker |
 | Transcripts | one JSON Lines file per call in `ai_call.transcript-dir` (default `$XDG_STATE_HOME/ai-glib/calls`, dir 0700, files 0600; empty value disables); `transcript-hook` is run with the file path as its last argument when the call ends, not waited for |
 | Stopping | the first `SIGINT`/`SIGTERM` says `goodbye-message` (two-second budget) and leaves; a second exits without waiting for Matrix cleanup |
+
+### A device in a room: room mode and naming speakers (ai-glib 0.13+)
+
+For one microphone in a room of people, `room-mode: yes` makes a turn only of
+what is said *to* the assistant (an utterance naming one of `assistant-names`);
+the rest is kept as context for the next turn (`room-history-lines`, `-chars`,
+`-age-ms`). `assistant-soundalikes` lists words STT hears for a short name.
+`chime-in-threshold` (0–10, default 0 = never) lets it speak up unasked when a
+second model, the relevance judge (`relevance-provider`, `relevance-model`),
+scores the talk that high — every score is logged and written to the transcript
+as a `relevance` record, which is what to tune from.
+
+With a speaker-embedding model, each utterance is named by voice ("[Sam]: …"):
+
+```bash
+M=/usr/share/cmacs/speech-models/sherpa/3dspeaker_speech_campplus_sv_en_voxceleb_16k/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
+ai-call --config voice.yaml --call-set speaker-model=$M --enroll Sam        # 20 s of the microphone
+ai-call --config voice.yaml --call-set speaker-model=$M --list-voiceprints  # also --rename OLD:NEW, --forget NAME
+ai-call --local --config voice.yaml --identity identity.md \
+    --call-set room-mode=yes --call-set speaker-model=$M --call-set track-guests=yes
+```
+
+| Fact | |
+|---|---|
+| Backends | `speaker-model` (an ONNX file, run in process with ONNX Runtime — the image builds ai-glib with it) or `speaker-url` (a service); `speaker-backend` picks when both are set |
+| Models | none ships with ai-glib. On desktop images the cmacs image happens to carry 3D-Speaker CAM++ (path above); ai-glib's docs measured NeMo TitaNet as separating best on a far-field microphone — download the sherpa-onnx speaker-recognition models into your home. Thresholds belong to the model: tune `speaker-threshold` (55) and `guest-threshold` (35) from the transcript's `speaker` records |
+| Voiceprints | biometric data in `voiceprint-dir` (default `$XDG_DATA_HOME/ai-glib/voiceprints`, 0700, one `NAME.json` 0600); a running call notices new enrolments. Enrol with audio that went through the same echo cancellation as the call (`--enroll-file`) |
+| Strangers | `track-guests: yes` numbers unknown voices "Guest 1", "Guest 2"; with `voice-commands` on, "guest two is Kim" saves that voice as Kim (never over an existing name) |
+| A bigger machine makes the voiceprints | `ai-voiceprint-server -m MODEL.onnx` (`-l ADDRESS`, `-p 8095`, `-t THREADS`), then `speaker-url=http://HOST:8095/embed` on the device. It has **no authentication**: keep it on loopback or a trusted network. The image installs the binary but not ai-glib's `contrib/` systemd unit — write a user unit if it must stay up |
+
+A voice name says who is *probably* talking; it is not a login and gates
+nothing. `ai-call --list-call-settings` lists every key with its type and
+default; each also has an `AI_VOICE_*` environment name (`cli.org`). The
+reference is *Room mode and chiming in* and *Naming speakers by voice* in
+`voice.org`.
 
 Run it as a user service if it must stay up — the image ships no unit
 (`ExecStart=/usr/bin/ai-call --local --config %h/.config/ai-glib/voice.yaml

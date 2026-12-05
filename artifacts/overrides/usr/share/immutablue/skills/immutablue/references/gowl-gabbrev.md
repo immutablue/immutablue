@@ -18,7 +18,8 @@ packages, `imports`, `global_vars`) loads unchanged.
 Related guides: [`gowl.md`](gowl.md) (the compositor, `gowl-msg`),
 [`gowl-hotkey.md`](gowl-hotkey.md) (its hotstrings are typed by gabbrev),
 [`gowl-macros.md`](gowl-macros.md) (a match can run a macro),
-[`gowl-bar.md`](gowl-bar.md) (the `gabbrev` widget).
+[`gowl-bar.md`](gowl-bar.md) (the `gabbrev` widget),
+[`gowl-stickers.md`](gowl-stickers.md) (emoji and stickers insert through gabbrev).
 
 ## Quick start
 
@@ -69,8 +70,9 @@ debounced 300 ms); `gowl-msg gabbrev-reload` forces it.
   needs a GTK/Qt/Firefox/Chromium text field, else falls back to keys after
   250 ms). `force_mode:` overrides per match.
 - Terminals get Ctrl+Shift+V; the module knows `gst`, `foot`, `kitty`,
-  `alacritty`, `wezterm`, `ghostty`, GNOME Terminal/Console, Konsole, xterm…
-  (`terminals: "+my-term"` adds).
+  `alacritty`, `wezterm`, `ghostty`, GNOME Terminal/Console, Ptyxis, Konsole,
+  xterm… (`terminals: "+my-term"` adds). The list is libgowl's shared terminal
+  table (case-insensitive globs), the same one the stickers module copies for.
 - Pastes are marked like a password manager's copy
   (`x-kde-passwordManagerHint`), so gowl's clipboard history, cmacs's kill ring
   and Klipper/CopyQ skip them; `clipboard-history: true` stops marking.
@@ -86,7 +88,7 @@ debounced 300 ms); `gowl-msg gabbrev-reload` forces it.
 | `replace` | the text: `{{var}}`, `{{var.field}}`, `$\|$` for the cursor |
 | `vars` | variables, resolved in order |
 | `word`, `left_word`, `right_word`, `propagate_case`, `uppercase_style` | boundaries and case |
-| `form`, `image_path`, `html` | a form shorthand, a picture, rich text (always pasted) |
+| `form`, `image_path`, `html` | a form shorthand, a picture (PNG, GIF, WebP, JPEG, SVG — typed from its bytes; also offered as `text/uri-list`), rich text (always pasted) |
 | `filter` | gowl's filter language: where it may fire |
 | `filter_class`, `filter_title`, `filter_exec` | espanso's regexes on one match |
 | `force_mode`, `paste_shortcut`, `delete_first`, `notify`, `timeout`, `id`, `label` | per-match behaviour |
@@ -190,6 +192,7 @@ gowl-msg gabbrev-load --name team ~/team/snippets.yml
 gowl-msg gabbrev-remove mine; gowl-msg gabbrev-clear
 gowl-msg gabbrev-expand ';sig'               # as if typed (by id)
 gowl-msg gabbrev-insert 'any text'           # type text into the focused window
+gowl-msg gabbrev-insert-image [--no-restore] [--chord C] [--png P] PATH   # paste an image (what stickers use)
 gowl-msg -s | grep '^EVENT gabbrev'          # expanded, failed, pending, suggestion, ...
 ```
 

@@ -162,6 +162,14 @@ immutablue:
     # deskflow's software-KVM input capture fails with "CreateSession failed".
     - {name: libeis-devel, pacman: libei, freebsd: libei}
 
+    # gowl: the sticker library's tools (gowl-sticker, and with gtk4 +
+    # libadwaita gowl-sticker-manager). gowl's build skips both with a note
+    # when pkg-config libarchive fails. The runtime library is already in
+    # the Fedora and Arch base images (rpm-ostree and pacman link it).
+    # FreeBSD's base libarchive differs in soname from the ports one, so it
+    # stays without the tools rather than gain a runtime package.
+    - {name: libarchive-devel, pacman: libarchive, freebsd: null}
+
     # mcp-glib: MCP protocol library
     - {name: libsoup3-devel, pacman: libsoup3, freebsd: libsoup3}
     - {name: libdex-devel, pacman: libdex, freebsd: libdex}

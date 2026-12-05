@@ -118,6 +118,52 @@ those unconditionally rather than listing them. After that first configuration
 the bar is incremental again: setting only `widgets-right` leaves left and centre
 alone.
 
+## Slots: bar items pushed from outside
+
+For a status that a script or program already knows — an unread count,
+failing CI runs, the current task — no plugin is needed. A **slot** is created
+and filled over the socket and appears at once; no config, no reload.
+
+```bash
+gowl-msg bar-slot-set mail 3 unread             # create (right region, top bar) or change its text
+gowl-msg bar-slot-set '{"id":"ci","text":"2 failing","icon":"✗","role":"peach","urgency":"critical","region":"left","click":true,"owner":"ci-watch","ttl":120}'
+gowl-msg bar-slot-list                          # JSON array, in bar order
+gowl-msg bar-slot-remove mail                   # no owner given: removes any slot
+gowl-msg bar-slot-clear ci-watch                # everything that owner made (--all: every slot)
+gowl-msg -c bar.slot.set id=ci text='3 failing' owner=ci-watch   # JSON-RPC form
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `id` | 1–64 of `A-Z a-z 0-9 _ . -`, not starting with `.`/`-` (required) | |
+| `text`, `icon`, `tooltip` | text (≤256 bytes), a glyph before it, hover text | empty / none / the id |
+| `role` | a theme role (`accent`, `red`, `peach`…) — **never a hex colour**, refused | by urgency |
+| `urgency` | `low` (muted), `normal`, `critical` | `normal` |
+| `click` | report clicks as events | `false` |
+| `bar`, `region`, `order`, `output` | `top`/`bottom`; `left`/`center`/`right`; −1000..1000 (negative before the region's widgets); one output only | `top`, `right`, `0`, all |
+| `owner` | only a push naming the same owner may change it | none |
+| `ttl` | seconds after the **last** push before it removes itself (≤ a day) | `0` (never) |
+
+A push changes only the keys it names; `""` clears one; one bad value rejects
+the whole push. At most 64 slots. To place one *between* two widgets, put
+`slot:ID` in a widget list (`widgets-left: "tags slot:task title"`) — the slot's
+own placement is then ignored.
+
+Clicks never run anything; the owner decides what they mean:
+
+```bash
+gowl-msg -s | while read -r _ module what id button _; do
+	[[ "${module} ${what} ${id} ${button}" == "bar slot-click mail left" ]] && xdg-open mailto:
+done
+# EVENT bar slot-click ID BUTTON MODIFIERS OUTPUT OWNER
+```
+
+A program should `bar-slot-clear` its own owner tag at start and exit, and use
+`ttl` as a heartbeat so a crash cannot leave a stale value. Under cmacs:
+`cmacs-gowl-bar-slot-set` and friends (owner `cmacs`). gowl's own `bar.org`
+writes these as `gowl bar-slot-…`; there is no client mode in `gowl` — use
+`gowl-msg`.
+
 ## A minimal plugin
 
 ```c
@@ -366,6 +412,8 @@ cat "${XDG_STATE_HOME:-$HOME/.local/state}/gowl/bar-plugins.journal"
 | Colours are wrong after a theme switch | a hex literal instead of a colour role | use the `GOWL_BAR_COLOR_*` roles |
 | The whole session died | a plugin crashed outside the guard | see [Containment](#containment) — the journal stops it loading again |
 | The `gabbrev` widget is always muted | the `gabbrev` module is not loaded (standalone it is opt-in), or expansion is off | `modules: gabbrev: {enabled: true}`; `gowl-msg gabbrev-on` |
+| `bar-slot-set` → `error: …` | bad id characters, a hex `role`, an unknown key, another owner's slot, or the 64-slot limit | the error names it; `gowl-msg bar-slot-list` |
+| A slot is listed with `placed: false` | the `slot` plugin is quarantined | `gowl-msg bar-quarantined`, then `bar-plugin-clear slot` |
 | A gabbrev "still waiting" / "typed often" toast opens nothing | the `gabbrev` widget is on no bar | `widgets-right-add: "gabbrev"` |
 
 ## Under cmacs

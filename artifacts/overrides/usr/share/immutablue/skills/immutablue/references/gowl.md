@@ -16,7 +16,9 @@ The bar and its plugins are their own topic: [`gowl-bar.md`](gowl-bar.md).
 Macros and per-device input remapping (foot pedals, macro pads) are in
 [`gowl-macros.md`](gowl-macros.md); text expansion (espanso-style `;today`) in
 [`gowl-gabbrev.md`](gowl-gabbrev.md); AutoHotkey-style hotkeys, remaps and
-layers in [`gowl-hotkey.md`](gowl-hotkey.md).
+layers in [`gowl-hotkey.md`](gowl-hotkey.md); emoji and stickers from the menu in
+[`gowl-stickers.md`](gowl-stickers.md); staged (off-screen) windows and moving a
+running program to another compositor in [`gowl-stage-hop.md`](gowl-stage-hop.md).
 
 | Program | What it is |
 |---|---|
@@ -24,6 +26,8 @@ layers in [`gowl-hotkey.md`](gowl-hotkey.md).
 | `gowl-msg` | the IPC client — text commands and the JSON-RPC wire protocol, standalone or under cmacs |
 | `gowl-lock` | the lock screen, a separate program on purpose (it holds the password and dlopens PAM) |
 | `gowl-mcp`, `gowlbar` | the MCP server and the standalone bar |
+| `gowl-hop` | runs a program behind a proxy that can move it live to another compositor — [`gowl-stage-hop.md`](gowl-stage-hop.md) |
+| `gowl-emoji`, `gowl-sticker`, `gowl-sticker-manager` | the emoji index and sticker library from a shell / a GTK window — [`gowl-stickers.md`](gowl-stickers.md) |
 | `xdg-desktop-portal-gowl` | the portal backend: screen casts, screenshots, input capture — see [Screen sharing and screenshots](#screen-sharing-and-screenshots) |
 
 ## Configuration files
@@ -196,6 +200,18 @@ renderer that can convert colour and is not tone mapping. `gowl-lock`
 authenticates against `/etc/pam.d/gowl` (shipped in the image). `loginctl
 lock-session` works.
 
+**No physical keyboard** (tablet, VR headset, headless/agent session): the
+seat advertises `wl_keyboard` while a physical, remap-claimed or virtual
+keyboard exists. A program that creates a virtual keyboard, types and exits
+(`wtype`) can lose its keys before apps bind one; set
+`force-seat-keyboard: true` (or `GOWL_SEAT_KEYBOARD=always` in the session's
+environment; `auto` forces the default) so apps always have a keyboard to
+receive on. Images whose gowl predates 0.5.3 never counted virtual keyboards.
+
+A window rule's `opacity:` (and `window.set_opacity`) now **pins** the value:
+the `alpha` module's focus dimming keeps it rather than overwriting it on the
+next focus change.
+
 ### The menu
 
 `modules: menu: {enabled: true}` gives a searchable card of everything the
@@ -222,7 +238,9 @@ menu:
 ```
 
 A row is exactly one of `items:`, `provider:` (`apps`, `windows`, `tags`,
-`layouts`, `backdrops`, `keybinds`, `tray`, `macros`, `path`), `target:`,
+`layouts`, `backdrops`, `keybinds`, `tray`, `macros`, `path`, `emoji[:GROUP]`,
+`stickers[:COLLECTION[/PACK]]` — mark those two `private: true` or they join
+every search), `target:`,
 `action:` + `arg:`, `command:` (IPC), `spawn:`, or `elisp:` (cmacs only), plus
 `keep-open: true` for repeatable rows. Guards `when:`/`checked:`/`disabled:`
 take `{exists: PROG}`, `{file: PATH}`, `{module: NAME}`, `{embedder: true}`,
@@ -230,6 +248,13 @@ take `{exists: PROG}`, `{file: PATH}`, `{module: NAME}`, `{embedder: true}`,
 guard by design, and an `ipc:` guard must be a read-only query. A file that
 will not parse leaves the shipped tree standing. `gowl-msg menu-refresh`
 re-reads it; `gowl-msg menu-list ROUTE` shows what is there.
+
+Typed prefixes on the card: `=2*21` calculates, `!cmd` runs, `:fire` searches
+emoji and `;name` stickers (grids of glyphs/thumbnails; each needs its module —
+[`gowl-stickers.md`](gowl-stickers.md)). `gowl-msg menu-filter TEXT` opens the
+card with TEXT typed; `gowl-msg menu-state` says what it shows (`OK closed`, or
+`OK open grid|list COLS CURSOR WHAT`). `modules.menu.sticker-size` (96) and
+`emoji-size` (56) size the grid cells.
 
 **The card as a dmenu for another program.** `menu-choose
 PROMPT<TAB>LINE<TAB>LINE…` opens the card on exactly those lines and answers
@@ -301,6 +326,8 @@ All of these are inert until enabled with `modules: <name>: {enabled: true}` (cm
 | Macro record / voice | `macro` | Super+Alt+r, Super+Alt+Shift+r, Super+Alt+m — [`gowl-macros.md`](gowl-macros.md) |
 | Text expansion | `gabbrev` | espanso-compatible `;today` → `2026-10-19`, an expand key, usage counts, phrase learning — [`gowl-gabbrev.md`](gowl-gabbrev.md) |
 | Hotkeys (AutoHotkey) | `hotkey` | hotkeys in AutoHotkey notation, remaps, layers, modes, timers, hotstrings — [`gowl-hotkey.md`](gowl-hotkey.md) |
+| Emoji / stickers | `emoji`, `stickers` (+ `gabbrev`) | `:fire` / `;objection` in Super+space types an emoji or pastes a sticker into the focused window — [`gowl-stickers.md`](gowl-stickers.md) |
+| Game controllers | `inputremap` | gamepad sticks/buttons to keys or the pointer; keys or the mouse onto a virtual gamepad — [`gowl-macros.md`](gowl-macros.md) |
 | Keybinding list | `menu` | **Super+?** opens the menu at *Keybindings*: every bind read live from the compositor, saying what it runs (macros and custom code called out), with mouse, gesture and remapped-device views. Super+Alt+v opens the clipboard history (a private entry) |
 
 Under MCP these have tools too: `broadcast_*`, `macro_record`, `macro_voice_match`, `screen_text`, `pick_color`, recorder and clipboard tools.
@@ -682,7 +709,7 @@ Before gowl `8512361`, casts through this backend negotiated and linked but
 - cmacs loads its own module set — every layout, `animation`, `cube` and every
   other tag transition (`cmacs-gowl-tag-transition`, default `random`), `expo`,
   `switcher`, `magnifier`, `blur`, the liquid and weather backdrops,
-  `wallpaper`, the menu and hints, and `gabbrev` — which is why the shipped YAML
+  `wallpaper`, the menu and hints, `gabbrev`, `emoji` and `stickers` — which is why the shipped YAML
   leaves several `enabled: false` with a comment saying so. `macro`,
   `inputremap` and `hotkey` are loaded by their Elisp surfaces on first use (or
   `cmacs-gowl-hotkey-enable`), not from YAML ([`gowl-macros.md`](gowl-macros.md),
@@ -725,6 +752,9 @@ All under `/usr/share/emacs/<version>/doc_org/cmacs/` (`ls -d
 | `deps/gowl/transitions.org` | tag transitions: every one, selection, writing one |
 | `deps/gowl/gabbrev.org`, `deps/gowl/bar-widgets/gabbrev.org` | text expansion, and its bar widget |
 | `deps/gowl/hotkey.org` | the hotkey module (AutoHotkey for gowl), with a cookbook |
+| `deps/gowl/emoji.org`, `deps/gowl/stickers.org` | the emoji and sticker modules, their CLIs and the library format |
+| `deps/gowl/stage.org`, `deps/gowl/hop.org` | staged windows; gowl-hop, the live-migrating proxy |
+| `deps/gowl/text-field.org` | reading and replacing a window's text field from C (`gowl_compositor_read_text_field()`, `gowl_compositor_replace_text()`) — what `cmacs-gowl-edit-field` is built on |
 | `deps/gowl/architecture.org` (*Screen Sharing*) | the portal backend: chooser, restore tokens, Screenshot |
 | `gowl.org` | gowl embedded in cmacs: startup, Elisp API, modules, bar, monitors |
 | `gowl/bar-widgets.org`, `gowl/multi-display.org`, `gowl/screenshot-recording.org` | cmacs-side topics |
@@ -778,6 +808,9 @@ systemctl --user status gowl-session.target graphical-session.target
 | Login returns straight to GDM, and works again after a GNOME login | a stale `$XDG_RUNTIME_DIR/wayland-N` from an older cmacs logout made the session think it was nested | fixed in current builds — gowl now connects rather than stat-ing, and removes its socket at exit; on an old image, update |
 | An Electron app (VS Code, Slack, Claude) forgets its login | Chromium picks its secret store from `XDG_CURRENT_DESKTOP` and needs a desktop it recognises | `echo $XDG_CURRENT_DESKTOP` must end in `:GNOME`; the shipped `gowl.desktop` and `cmacs.desktop` do this, and a custom session file must too — `GNOME` **last**, or portals route to the wrong backend |
 | An X11 window focuses or stacks oddly | override-redirect versus managed XWayland surfaces take different paths | `GOWL_DEBUG_XWAYLAND=1` logs each surface's type at the default log level |
+| Keys typed by `wtype` or an on-screen keyboard reach no app on a machine without a keyboard | the seat had no `wl_keyboard` when they were sent | `force-seat-keyboard: true`; on gowl before 0.5.3 update the image |
+| A rule's `opacity` flickers back to the dimmed value on focus | gowl before the pinned-opacity change | update the image |
+| A window is missing from `windows.list` | it is staged (off-screen) | `gowl-msg -c stage.list` — [`gowl-stage-hop.md`](gowl-stage-hop.md) |
 | A nested or headless output has no size | the backend advertised no modes | `GOWL_OUTPUT_SIZE=1920x1080` |
 | The wrong backend was chosen | gowl only sets `WLR_BACKENDS` when it is unset | set `WLR_BACKENDS=libinput,drm` explicitly |
 | The laptop panel switches off with the lid closed and a monitor attached | `manage_lid` does that by design | `manage_lid: false`, or `(gobject-set (gowl-config-object) "manage-lid" nil)` |

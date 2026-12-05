@@ -98,6 +98,22 @@ Variants include `-cyan` (NVIDIA), `-lts`, `-trueblue` (ZFS + LTS), `-kuberblue`
 desktop bases, and `-nix`. Arch images are tagged `arch`, `arch-trueblue`,
 `arch-kuberblue-nucleus`, …, FreeBSD ones `15.1-freebsd…`.
 
+**A tag is a Fedora release; updates never cross one.** A machine on `44` stays
+on 44 until it is rebased (`immutablue rebase 45`, or `45-<variant>` to keep its
+variant). Fedora 45 is the current base and 44 the previous one; both are
+rebuilt daily, 43 no longer is — a `43*` machine gets no more updates and should
+be rebased.
+
+**ZFS is on `-lts` and `-trueblue` tags only.** Until immutablue `49dd581` the
+plain `44` image was built with ZFS (`ZFS=1` keeps the tag); now the plain tags
+ship without it, because OpenZFS lags Fedora's kernel. A machine on a plain tag
+that imports ZFS pools loses `zfs`/`zpool` at the next update — check before
+updating (`zpool list`, `rpm -q zfs`), and rebase to `<ver>-lts` or
+`<ver>-trueblue` first. If it already happened, roll back to the previous
+deployment, then rebase. Fedora 45 `-lts`/`-trueblue` have ZFS from
+immutablue `6baebcc` on (OpenZFS zfs-release 3-2); 45 `-lts` images built
+before that have none.
+
 **Stay on your backend.** The registry holds every backend's images and the
 build containers (`44-deps`, `42-rpms`) together. The picker offers only the
 running backend's bootable tags, and a typed tag of another backend is refused
@@ -206,6 +222,13 @@ The most common cause of a *blocked* update on an atomic system is a layered
 package whose dependencies no longer resolve. `rpm-ostree status` shows the
 layered set; removing the offending package unblocks the update. See
 [`packages.md`](packages.md) for why layering is a last resort.
+
+`immutablue install_distrobox` (or `install`, which runs it) **hanging** with a
+`distrobox-export` process spinning is an image before immutablue `35380ad`: a
+`bin_export` entry in `packages.yaml` named a binary the box does not have, and
+`distrobox-export --bin ""` looped forever. Interrupt it and update the image;
+current images warn "is not installed in this container, not exporting it" and
+carry on.
 
 If the update applied and the system is worse, roll back the deployment **and**
 consider restoring the `/var` snapshot taken just before it.

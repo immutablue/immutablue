@@ -102,6 +102,15 @@ Kubernetes), `pacman*`, `freebsd*`. Each splits into `all`, `<version>`,
 package is or is not present, that file is the answer — see
 [`building.md`](building.md) for the full schema.
 
+### Tools that arrive with cmacs, not with a package
+
+The cmacs image (desktop variants only; `nucleus` has no cmacs) also installs
+`lql` and `lql-language-server` (the libre query language: queries over files,
+logs, configuration and SQL databases — `lql --help`), and `tallow`,
+`tallowc`, `tallow-lsp`, `tallow-dap`, `tallow-suet`, `tallow-watch` with
+`libtallow-*`. They are not in `packages.yaml`; they change when the cmacs
+image does ([`cmacs.md`](cmacs.md#other-subsystems-worth-knowing)).
+
 ## Updating what is installed
 
 ```bash
@@ -123,6 +132,11 @@ immutablue list_agents
 immutablue install_agents claude-code codex
 immutablue install_agents all
 ```
+
+Any agent that speaks the Agent Client Protocol can also be driven through
+`ai` without a dedicated provider: install and log in to it as above, then
+`ai -p acp --set command="gemini --experimental-acp" "…"` (or set
+`AI_ACP_COMMAND`; see [`configuration.md`](configuration.md#ai-glib-keys-worth-knowing)).
 
 The list is data in `packages.yaml` under `.immutablue.agent_harnesses`. Note that
 `ai` itself is different: it is a **shipped binary**, part of ai-glib, built into
@@ -150,7 +164,7 @@ distrobox, never over the host's copy.
 What does work:
 
 ```bash
-ai --version            # "ai (ai-glib) 0.9.1 (built …)": no git describe on an image build
+ai --version            # "ai (ai-glib) 0.16.0 (built …)": no git describe on an image build
 jq '.deps[] | select(.name == "ai-glib")' /usr/immutablue/deps/dep_info.json   # the commit it was built from
 ```
 
@@ -167,6 +181,7 @@ All from the one build, so one image update moves them together:
 | `ai-tui` | the terminal client and project dashboard |
 | `ai-gui` | the GTK4/libadwaita client, with a launcher (`org.copyleft.AiGlib.Gui.desktop`, `StartupWMClass=ai-gui`) |
 | `ai-call` | the voice frontend — needs a speech service you provide, see [`automation.md`](automation.md#voice-sessions-ai-call) |
+| `ai-voiceprint-server` | serves speaker voiceprints over HTTP for `ai-call`'s `speaker-url` (0.13+); built because the dependency container has `onnxruntime-devel`, and it needs the `onnxruntime` runtime package the image carries. No auth, no unit shipped — see [`automation.md`](automation.md#a-device-in-a-room-room-mode-and-naming-speakers-ai-glib-013) |
 
 `ai benchmark` (ai-glib 0.8.0 and later) runs the same work against several
 providers, models or decision models and compares latency, accuracy against

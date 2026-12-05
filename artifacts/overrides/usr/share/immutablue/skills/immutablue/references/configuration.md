@@ -139,7 +139,7 @@ keep **separate** saved defaults; `immutablue ai_defaults` shows what resolved.
 | `apps.ai-tui.open-dashboard-on-load` | `false` | A bare `ai-tui` opens the project dashboard (`ai-tui --dashboard`, `Ctrl+\`); `ai-tui --no-dashboard` overrides it for one run |
 | `apps.<app>.default_provider`, `default_model` | — | Per-app defaults for `ai`, `ai-tui`, `ai-gui` and `ai-call` (note the underscores here, against the hyphens of `open-dashboard-on-load`); an unknown provider name invalidates the file |
 | `voice.stt_url`, `tts_url`, `livekit_url`, `identity_file` | `ws://localhost:8001/stt/stream`, `http://localhost:8089/synthesize/stream`, `ws://localhost:7880`, none | `ai-call` only. The image ships no speech server; point these at yours. Overridden by `AI_VOICE_STT_URL`, `AI_VOICE_TTS_URL`, `AI_VOICE_LIVEKIT_URL`, `AI_VOICE_IDENTITY_FILE` |
-| `ai_call:` (a mapping) | see `ai-call --list-call-settings` | `ai-call`'s own policy: `credentials`, `jwt-url`, `focus-url`, `greeting`, `turn-deadline-ms`, `barge-in-ms`, `noise-suppression`, `voice-commands`, `transcript-dir`, `state-file`, `local-input`, `local-output`, … — see [`automation.md`](automation.md#voice-sessions-ai-call). Kebab-case keys; an unknown name or an out-of-range number fails startup and leaves the previous values |
+| `ai_call:` (a mapping) | see `ai-call --list-call-settings` | `ai-call`'s own policy: `credentials`, `jwt-url`, `focus-url`, `greeting`, `turn-deadline-ms`, `barge-in-ms`, `noise-suppression`, `voice-commands`, `transcript-dir`, `state-file`, `local-input`, `local-output`, and since 0.13 room mode (`room-mode`, `assistant-names`, `chime-in-threshold`, `relevance-provider`) and speaker naming (`speaker-model` or `speaker-url`, `voiceprint-dir`, `speaker-threshold`, `track-guests`), … — see [`automation.md`](automation.md#voice-sessions-ai-call). Kebab-case keys; an unknown name or an out-of-range number fails startup and leaves the previous values |
 
 A malformed value makes ai-glib **skip the whole file**, not just that key, and
 it says so only at debug level (`ai-call` is stricter about its own `ai_call:`
@@ -160,6 +160,23 @@ pulled. Older builds assumed Laya on port 8000. `-p typesafe|jev|ollama|laya`
 overrides it. None of these servers or weights ships with the image. The same
 models can be compared with `ai benchmark --kind decision -T typesafe:jev-latest
 -T ollama:tev1 -q 'QUESTION' --expect true 'TEXT'`.
+
+Environment that changes what `ai` (and the library in podomation and cmacs)
+talks to:
+
+| Variable | Effect |
+|---|---|
+| `LIBRESEARCH_URL`, `LIBRESEARCH_TOKEN` | the `web_search` tool uses this libresearch server first (ai-glib 0.10+), before `BRAVE_API_KEY`, `BING_API_KEY` and the keyless DuckDuckGo scraper. The image ships no libresearch server |
+| `AI_ACP_COMMAND` | the agent command for `-p acp` (any Agent Client Protocol agent, ai-glib 0.12+), split shell-style without a shell; `--set command="…"` overrides it. The agent must be installed and logged in already; ai-glib never authenticates it |
+
+`--set NAME=VALUE` sets a provider property for one run: `ai -p codex-cli --set
+transport=app-server` drives `codex app-server` instead of `codex exec`, which
+lets a running turn be steered — ai-glib built it from the protocol and has not
+run it against a real codex, so treat it as experimental. Since 0.11 a CLI
+provider's usage limit, rate limit or expired login comes back as that error
+(with the reset time when the CLI said one), not a generic failure; and no
+request carrying a key follows an HTTP redirect (`Redirect refused (HTTP 307)`
+means: configure the final URL).
 
 `process-timeout-ms` for the CLI-wrapper providers (Claude Code, Codex, …) now defaults
 to 0 — no deadline — in `ai` and the library; `ai --set process-timeout-ms=600000`
