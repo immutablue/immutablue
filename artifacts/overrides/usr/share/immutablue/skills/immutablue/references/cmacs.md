@@ -467,16 +467,19 @@ same files (podomation and bacon modules) the image installs immutablue's over
 them — so they can be newer or older than their manual here. Compare before
 assuming. As of cmacs `2aee66d`:
 
-- cmacs pins ai-glib 0.16.2 (`587ad11`), two Claude Code fixes ahead of the
-  `ai` 0.16.0 (`4a49af6`) the image builds: a turn Claude Code runs by itself
-  after background work is delivered, and a result marked `is_error` ends the
-  turn as an error. `cmacs-ai-harness-background-wait` relies on the first, so
-  only cmacs has it.
+- cmacs pins ai-glib 0.16.2 (`587ad11`). Images built since immutablue bumped
+  ai-glib to 0.16.3 (`8ccd85a`, December 2026) have an `ai` **ahead** of it
+  (background jobs stopped with the CLI); older images build 0.16.0
+  (`4a49af6`), which lacks two Claude Code fixes cmacs has: a turn Claude Code
+  runs by itself after background work is delivered, and a result marked
+  `is_error` ends the turn as an error. `cmacs-ai-harness-background-wait`
+  relies on the first.
 - cmacs pins podomation `5d41d8a`, whose `deps/podomation/modules/container.org`
   documents `create`'s `selinux_level` and `init` parameters. The image copies
-  immutablue's podomation (`ba15fd4`) over cmacs's modules, so **neither the
-  `podomation` binary nor cmacs's embedded engine accepts them** — the manual
-  is ahead of the module that loads.
+  immutablue's podomation over cmacs's modules: images built since the bump to
+  `63b9420` (December 2026) accept them; on older images (`ba15fd4`) **neither
+  the `podomation` binary nor cmacs's embedded engine does**. `podomation
+  --version` says which: 1.0.7 has them.
 - bacon and mcp-glib are the same commits on both sides.
 
 Before citing `deps/ai-glib/`

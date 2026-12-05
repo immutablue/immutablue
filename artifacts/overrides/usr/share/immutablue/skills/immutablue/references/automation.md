@@ -138,9 +138,11 @@ Module changes worth knowing, by podomation version (`podomation --version`):
   or `user:pass@` in the URL fail on a `3xx` with an error naming where it
   pointed — configure the final URL. Requests without credentials redirect as
   before. `gotify` now sends its token as a header, not in the URL.
-- `container->create`'s `selinux_level` and `init` are documented in cmacs's
-  manual (`deps/podomation/modules/container.org`) but are **not in the
-  image's module** — see [`cmacs.md`](cmacs.md#the-manuals-are-on-the-machine).
+- `container->create` takes `selinux_level` and `init` (PID 1 reaps orphans)
+  on images built since immutablue bumped podomation to 1.0.7 (December 2026);
+  older images reject them — see [`cmacs.md`](cmacs.md#the-manuals-are-on-the-machine).
+  Strings with invalid UTF-8 (a shell command's output) are repaired instead
+  of failing.
 
 **On the `freebsd-be` backend** podomation is `/usr/local/bin/podomation`
 (config is still read from `/etc/podomation/`), there is no systemd, so the
