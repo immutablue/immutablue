@@ -223,6 +223,10 @@ immutablue:
     - {name: bluez, freebsd: null}
     - {name: bpftrace, freebsd: null}
     - buildah
+    # cargo ships inside the rust package on Arch (rust provides=cargo, and
+    # a bare `pacman -S cargo' prompts between rust and rustup) and on
+    # FreeBSD (lang/rust), so it is only its own package on Fedora.
+    - {name: cargo, pacman: null, freebsd: null}
     # libai-glib (and ai-call, ai-voiceprint-server) link ONNX Runtime when the
     # deps container built them with it (build_deps: onnxruntime-devel), so the
     # library must be in every image that gets ai-glib, headless ones too.
@@ -275,6 +279,7 @@ immutablue:
     - {name: libspnav-devel, pacman: libspnav, freebsd: libspnav}
     - {name: libpq-devel, pacman: postgresql-libs, freebsd: postgresql17-client}
     - {name: librsvg2-devel, pacman: librsvg, freebsd: librsvg2-rust}
+    - {name: libsecret-devel, pacman: libsecret, freebsd: libsecret}
     - libsoup3
     - {name: libsoup3-devel, pacman: libsoup3, freebsd: libsoup3}
     - {name: libssh2-devel, pacman: libssh2, freebsd: libssh2}
@@ -310,11 +315,14 @@ immutablue:
     - {name: python3-yaml, pacman: python-yaml, freebsd: py312-pyyaml}
     - {name: qemu, pacman: qemu-full}
     - {name: qemu-user-binfmt, freebsd: null}
+    - {name: qrencode-devel, pacman: qrencode, freebsd: libqrencode}
     - {name: ramalama, freebsd: null}
     - {name: readline-devel, pacman: readline, freebsd: readline}
+    - rust
     - {name: ShellCheck, pacman: shellcheck, freebsd: hs-ShellCheck}
     - slurp
     - socat
+    - {name: sqlcipher-devel, pacman: sqlcipher, freebsd: sqlcipher}
     - stow
     - {name: strace, freebsd: null}
     - syncthing
