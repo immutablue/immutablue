@@ -429,6 +429,10 @@ immutablue:
     - {name: pixman-devel, pacman: pixman, freebsd: pixman}
     - {name: poppler-devel, pacman: poppler, freebsd: poppler}
     - {name: poppler-glib-devel, pacman: poppler-glib, freebsd: poppler-glib}
+    # VTE terminal widget for GTK4 (vte-2.91-gtk4.pc).  Arch packages the GTK4
+    # build as vte4; on FreeBSD it comes from x11-toolkits/vte3 (unverified:
+    # confirm vte-2.91-gtk4.pc is in the package on the next freebsd-be build).
+    - {name: vte291-gtk4-devel, pacman: vte4, freebsd: vte3}
     - virt-manager
     - {name: wayland-devel, pacman: wayland, freebsd: wayland}
     - {name: wayland-protocols-devel, pacman: wayland-protocols, freebsd: wayland-protocols}
