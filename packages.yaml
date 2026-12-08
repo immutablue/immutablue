@@ -497,6 +497,9 @@ immutablue:
     - {name: gstreamer1-plugins-bad-free-devel, pacman: gst-plugins-bad-libs, freebsd: gstreamer1-plugins-bad}
     - {name: gstreamer1-plugins-ugly-free, pacman: gst-plugins-ugly, freebsd: gstreamer1-plugins-ugly}
     - {name: gstreamer1-plugin-libav, pacman: gst-libav, freebsd: gstreamer1-libav}
+    # nicesrc/nicesink (ICE transport for webrtcbin).  Arch's libnice ships
+    # the GStreamer plugin itself; FreeBSD splits it into net/libnice-gst1.
+    - {name: libnice-gstreamer1, pacman: libnice, freebsd: libnice-gst1}
 
 
 
