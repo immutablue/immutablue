@@ -411,6 +411,8 @@ immutablue:
     - {name: libdecor-devel, pacman: libdecor, freebsd: libdecor}
     - {name: libdrm-devel, pacman: libdrm, freebsd: libdrm}
     - {name: libinput-devel, pacman: libinput, freebsd: libinput}
+    # GTK4 spellcheck for GtkTextView/GtkSourceView (libspelling-1.pc)
+    - {name: libspelling-devel, pacman: libspelling, freebsd: libspelling}
     - {name: libX11-devel, pacman: libx11, freebsd: libX11}
     - {name: libXft-devel, pacman: libxft, freebsd: libXft}
     - {name: libxcb-devel, pacman: libxcb, freebsd: libxcb}
