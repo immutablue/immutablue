@@ -368,6 +368,7 @@ immutablue:
     - {name: wlroots-devel, pacman: wlroots0.20, freebsd: wlroots020}
     - wofi
     - xdg-desktop-portal-wlr
+    - {name: zbar-devel, pacman: zbar, freebsd: zbar}
 
   # Everything that is non-nucleus by default
   pkg_gui:
@@ -490,6 +491,10 @@ immutablue:
     - {name: gstreamer1-plugins-good, pacman: gst-plugins-good}
     - {name: gstreamer1-plugins-bad-free, pacman: gst-plugins-bad, freebsd: gstreamer1-plugins-bad}
     - {name: gstreamer1-plugins-bad-free-extras, pacman: gst-plugins-bad, freebsd: gstreamer1-plugins-bad}
+    # gst/webrtc, gst/codecparsers, ... + gstreamer-plugins-bad-1.0.pc.  Arch
+    # splits the bad libraries and their headers into gst-plugins-bad-libs;
+    # FreeBSD's gstreamer1-plugins-bad carries them with the plugins.
+    - {name: gstreamer1-plugins-bad-free-devel, pacman: gst-plugins-bad-libs, freebsd: gstreamer1-plugins-bad}
     - {name: gstreamer1-plugins-ugly-free, pacman: gst-plugins-ugly, freebsd: gstreamer1-plugins-ugly}
     - {name: gstreamer1-plugin-libav, pacman: gst-libav, freebsd: gstreamer1-libav}
 
