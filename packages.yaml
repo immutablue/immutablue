@@ -271,6 +271,10 @@ immutablue:
     - {name: jansson-devel, pacman: jansson, freebsd: jansson}
     - {name: json-glib-devel, pacman: json-glib, freebsd: json-glib}
     - {name: libadwaita-devel, pacman: libadwaita, freebsd: libadwaita}
+    # Headers + libarchive.pc.  Arch's libarchive carries them; FreeBSD's
+    # base libarchive has no .pc, so the archivers/libarchive port provides it
+    # (build_deps keeps freebsd: null for gowl, see the note there).
+    - {name: libarchive-devel, pacman: libarchive, freebsd: libarchive}
     - {name: libasan, freebsd: null}
     - {name: libcurl-devel, pacman: curl, freebsd: curl}
     - libdex
