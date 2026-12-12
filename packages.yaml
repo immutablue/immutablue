@@ -264,6 +264,9 @@ immutablue:
     - {name: gobject-introspection-devel, pacman: gobject-introspection, freebsd: gobject-introspection}
     - heaptrack
     - htop
+    # icotool/wrestool: extract and convert Windows .ico/.cur and PE icon
+    # resources; the same name on Arch and FreeBSD (graphics/icoutils)
+    - icoutils
     - innoextract
     - {name: jansson-devel, pacman: jansson, freebsd: jansson}
     - {name: json-glib-devel, pacman: json-glib, freebsd: json-glib}
