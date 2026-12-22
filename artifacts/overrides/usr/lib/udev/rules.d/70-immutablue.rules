@@ -1,0 +1,41 @@
+# 70-immutablue.rules - Immutablue's own udev rules
+#
+# Rules Immutablue itself ships (third-party device rules keep their own
+# files beside this one).  Installed to /usr/lib/udev/rules.d by
+# artifacts/overrides; to change one on a single machine, copy this file to
+# /etc/udev/rules.d/70-immutablue.rules (same name: /etc wins) and edit it
+# there.  Apply a change with:
+#   udevadm control --reload && udevadm trigger --subsystem-match=input
+#
+# The number matters: TAG+="uaccess" only takes effect if it is set before
+# systemd's 73-seat-late.rules turns the tag into an ACL for the user on
+# the active seat, so this file must sort below 73.
+
+
+# --------------------------------------------------------------------------
+# Valve controllers: the motion sensors (gyro and accelerometer)
+#
+# The kernel's hid-steam driver gives each Valve pad two input devices:
+#   - the gamepad itself ("Steam Controller", "Steam Deck"), which systemd's
+#     70-uaccess.rules already opens to the logged-in user, because it is a
+#     joystick (ID_INPUT_JOYSTICK);
+#   - a sibling "Steam Controller Motion Sensors" / "Steam Deck Motion
+#     Sensors" device carrying the gyro and accelerometer.  The kernel marks
+#     it INPUT_PROP_ACCELEROMETER, so udev classifies it ID_INPUT_ACCELEROMETER
+#     and NOT as a joystick, and no stock rule (nor Valve's steam-devices
+#     rules, which cover hidraw and uinput only) lets the user read it.  It
+#     stays root/input only.
+#
+# Without this rule a game reading the pad directly (libregnum's
+# LrgInputSteamController, as librecraft does since 0.53, when the Steam
+# client is not running) gets the buttons, sticks and trackpads but no gyro
+# aim.  With the Steam client running, Steam owns the pad and reads the
+# sensors itself through hidraw; this rule changes nothing there.
+#
+# Covers every Valve (USB vendor 28de) accelerometer node: the 2015 Steam
+# Controller has none, the Steam Deck (28de:1205) and the 2026 Steam
+# Controller (28de:1302-1305; kernel 7.3 or newer) do.  It grants read
+# access to the user at the active seat only (uaccess), not to everyone:
+# motion data is low risk but still per-user, like the gamepad node itself.
+# --------------------------------------------------------------------------
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_ACCELEROMETER}=="1", ATTRS{id/vendor}=="28de", TAG+="uaccess"
