@@ -42,6 +42,33 @@ arch-deps none
 latest none
 EOF
 
+# Architecture: named in the tag, implied by asahi, otherwise x86_64.
+while read -r tag want; do
+    got="$(bash "$helper" arch "$tag")"
+    [[ "$got" == "$want" ]] || fail "$tag: got architecture $got, want $want"
+done <<'EOF'
+44 x86_64
+44-nucleus-20261029 x86_64
+arch-trueblue x86_64
+15.1-freebsd x86_64
+44-aarch64 aarch64
+44-nucleus-aarch64 aarch64
+44-aarch64-20261029 aarch64
+44-asahi aarch64
+44-nucleus-asahi-20261029 aarch64
+EOF
+[[ "$(bash "$helper" backend 44-deps-aarch64)" == none ]] || fail 'aarch64 deps offered'
+[[ "$(bash "$helper" backend 44-cyan-deps-lts-aarch64-20261029)" == none ]] || fail 'aarch64 cyan-deps offered'
+[[ "$(bash "$helper" backend 44-aarch64)" == fedora-bootc ]] || fail '44-aarch64 backend'
+[[ "$(IMMUTABLUE_ARCH=arm64 bash "$helper" current-arch)" == aarch64 ]] || fail 'arm64 not normalised'
+[[ "$(IMMUTABLUE_ARCH=amd64 bash "$helper" current-arch)" == x86_64 ]] || fail 'amd64 not normalised'
+
+# The tags below are x86_64 ones; keep the result independent of the test host.
+export IMMUTABLUE_ARCH=x86_64
+mixed="$(printf '%s\n' 44 44-aarch64 44-asahi 44-deps-aarch64 44-nucleus)"
+[[ "$(bash "$helper" filter fedora-bootc <<< "$mixed" | paste -s -d ' ' -)" == "44 44-nucleus" ]] || fail 'x86_64 filter'
+[[ "$(IMMUTABLUE_ARCH=aarch64 bash "$helper" filter fedora-bootc <<< "$mixed" | paste -s -d ' ' -)" == "44-aarch64 44-asahi" ]] || fail 'aarch64 filter'
+
 printf '%s\n' 44 44-nucleus 44-deps arch arch-trueblue arch-deps 15.1-freebsd 15.1-deps 43-distroless > "$temporary/tags"
 
 [[ "$(bash "$helper" filter arch-bootc < "$temporary/tags" | paste -s -d ' ' -)" == "arch arch-trueblue" ]] || fail 'arch filter'
@@ -54,6 +81,7 @@ echo freebsd-be > "$temporary/backend"
 
 # The recipe filters the registry list and checks a typed tag.
 grep -q 'immutablue-rebase-tags' "$recipe" || fail 'rebase recipe does not use the helper'
+grep -q 'current-arch' "$recipe" || fail 'rebase recipe does not check the architecture'
 grep -q -- '--force' "$recipe" || fail 'rebase recipe has no --force override'
 
 echo 'PASS: rebase offers only this backend'"'"'s bootable images and refuses the others without --force'

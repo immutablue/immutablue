@@ -99,7 +99,7 @@ help:
 	@echo "Options:"
 	@echo "  SKIP_TEST=1        Skip tests"
 	@echo "  VERSION=42         Fedora version"
-	@echo "  PLATFORM=linux/arm64"
+	@echo "  PLATFORM=linux/arm64  Architecture (default: this machine's); tags get -aarch64"
 	@echo ""
 	@echo "Run 'make list' for all targets"
 

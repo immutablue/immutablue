@@ -58,7 +58,7 @@ rollback:
 
 
 # Rebase onto another Immutablue variant, chosen from the registry
-# (only this machine's backend; --force to name a tag of another one)
+# (only this machine's backend and architecture; --force to name another tag)
 [group('rollback')]
 rebase tag="" *FLAGS:
     #!/bin/bash
@@ -148,6 +148,16 @@ rebase tag="" *FLAGS:
     then
         echo "${tag} is a ${tag_backend} image; this machine runs ${backend}." >&2
         echo "Switching an installed system between backends is not supported." >&2
+        echo "Pass --force to try anyway: immutablue rebase ${tag} --force" >&2
+        exit 1
+    fi
+
+    # An image for another CPU deploys without complaint and does not boot.
+    tag_arch="$("${tags_helper}" arch "${tag}")"
+    machine_arch="$("${tags_helper}" current-arch)"
+    if [[ "${tag_arch}" != "${machine_arch}" ]] && [[ ${force} -eq 0 ]]
+    then
+        echo "${tag} is an ${tag_arch} image; this machine is ${machine_arch}." >&2
         echo "Pass --force to try anyway: immutablue rebase ${tag} --force" >&2
         exit 1
     fi

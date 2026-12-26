@@ -26,8 +26,17 @@ make KUBERBLUE=1 build        # Kubernetes node
 make TRUEBLUE=1 build         # ZFS + LTS kernel
 make CYAN=1 LTS=1 build       # NVIDIA on the LTS kernel
 make VERSION=43 build         # a different Fedora base
-make PLATFORM=linux/arm64 build
+make PLATFORM=linux/arm64 build   # tags :45-aarch64; the default on an ARM host
 ```
+
+**A tag without an architecture is x86_64.** aarch64 builds are named at the
+end: `45-aarch64`, `45-nucleus-aarch64`, `45-deps-aarch64`, `latest-aarch64`.
+`ASAHI=1` implies `linux/arm64` and is the exception: `45-asahi`, with the
+shared `45-deps-aarch64`. It refuses `LTS`/`ZFS`/`TRUEBLUE` (it boots
+`kernel-16k`). An aarch64 desktop build needs `cmacs:<ver>-aarch64` in the
+registry and stops at once without it; `NUCLEUS=1` does not. The host's
+architecture is the default since this change; older checkouts always built
+`linux/amd64` and used the same tag for both.
 
 `NUCLEUS=1` (headless), `KINOITE=1`/`SERICEA=1` (other desktops), `ASAHI=1`
 (Apple Silicon), `NIX=1`, `ZFS=1`, `LTS=1` are the rest.
@@ -206,7 +215,7 @@ make build
 make test
 ```
 
-`DEPS_IMAGE` defaults to the configured dependency tag, normally `quay.io/immutablue/immutablue:<VERSION>-deps` (`45-deps` by default). Supply `DEPS_IMAGE=repository@sha256:<actual-digest>` to reuse a known published artifact without a tag lookup. Resolution failures stop the build before either engine runs. Direct Containerfile builds must provide the digest argument and generate `.image-source.json` themselves.
+`DEPS_IMAGE` defaults to the configured dependency tag, normally `quay.io/immutablue/immutablue:<VERSION>-deps` (`45-deps` by default, `45-deps-aarch64` on aarch64). Supply `DEPS_IMAGE=repository@sha256:<actual-digest>` to reuse a known published artifact without a tag lookup. Resolution failures stop the build before either engine runs. Direct Containerfile builds must provide the digest argument and generate `.image-source.json` themselves.
 
 Fedora host tools for this workflow and its host checks: `bash`, `git`, `jq`, `yq`, `skopeo`, `make`, `ShellCheck`, and `just`, alongside the existing container build tools.
 

@@ -52,9 +52,43 @@ ifndef BUILD_OPTIONS
     BUILD_OPTIONS := gui,silverblue
 endif
 
+# The architecture the image is built for. PLATFORM=<os>/<arch> always wins (the
+# backend may have set its own default above); otherwise ASAHI=1 means arm64,
+# the only architecture its base images exist for, and anything else is built
+# for the architecture of this machine.
+ASAHI_ENABLED := $(strip $(filter-out 0 00,$(ASAHI)))
 ifndef PLATFORM
-    PLATFORM := linux/amd64
+    ifneq ($(ASAHI_ENABLED),)
+        PLATFORM := linux/arm64
+    else
+        PLATFORM := $(if $(filter aarch64 arm64,$(shell uname -m)),linux/arm64,linux/amd64)
+    endif
 endif
+
+# IMAGE_ARCH is that architecture as 'uname -m' prints it inside the image.
+# PLATFORM may carry a variant (linux/arm64/v8), so only its second field counts.
+PLATFORM_ARCH := $(word 2,$(subst /, ,$(PLATFORM)))
+ifneq ($(filter arm64 aarch64,$(PLATFORM_ARCH)),)
+    IMAGE_ARCH := aarch64
+else ifneq ($(filter amd64 x86_64,$(PLATFORM_ARCH)),)
+    IMAGE_ARCH := x86_64
+else ifneq ($(PLATFORM_ARCH),)
+    IMAGE_ARCH := $(PLATFORM_ARCH)
+else
+    $(error PLATFORM=$(PLATFORM) is not <os>/<arch>, e.g. linux/arm64)
+endif
+
+ifneq ($(ASAHI_ENABLED),)
+ifneq ($(IMAGE_ARCH),aarch64)
+    $(error ASAHI=1 is aarch64 only, but PLATFORM=$(PLATFORM); drop PLATFORM or use linux/arm64)
+endif
+endif
+
+# A tag without an architecture is x86_64: every other one is named, so that it
+# never overwrites the x86_64 image (45-aarch64, 45-deps-aarch64). ASAHI images
+# are the exception, see makefiles/20-variants-logic.mk.
+ARCH_TAG_SUFFIX := $(if $(filter x86_64,$(IMAGE_ARCH)),,-$(IMAGE_ARCH))
+LATEST_TAG := latest$(ARCH_TAG_SUFFIX)
 
 ifndef VERSION
     VERSION = $(CURRENT)
@@ -135,11 +169,19 @@ endif
 # ------------------------------------------------------------------------------
 BOOTC_IMAGE_BUILDER := quay.io/centos-bootc/bootc-image-builder:latest
 SYFT_IMAGE := docker.io/anchore/syft:latest
-DEPS_CONTAINER := $(IMAGE):$(VERSION)-deps
-DEPS_CONTAINER_DATE := $(IMAGE):$(VERSION)-deps-$(shell date +%Y%m%d)
-CYAN_DEPS_CONTAINER := $(IMAGE):$(VERSION)-cyan-deps
-CYAN_DEPS_CONTAINER_DATE := $(IMAGE):$(VERSION)-cyan-deps-$(shell date +%Y%m%d)
-CYAN_DEPS_IMAGE ?= quay.io/immutablue/immutablue:$(VERSION)-cyan-deps
+DEPS_CONTAINER := $(IMAGE):$(VERSION)-deps$(ARCH_TAG_SUFFIX)
+DEPS_CONTAINER_DATE := $(IMAGE):$(VERSION)-deps$(ARCH_TAG_SUFFIX)-$(shell date +%Y%m%d)
+CYAN_DEPS_CONTAINER := $(IMAGE):$(VERSION)-cyan-deps$(ARCH_TAG_SUFFIX)
+CYAN_DEPS_CONTAINER_DATE := $(IMAGE):$(VERSION)-cyan-deps$(ARCH_TAG_SUFFIX)-$(shell date +%Y%m%d)
+# The image build mounts cyan-deps even when it is not a CYAN one. There is no
+# such image for every architecture, so off x86_64 a build that does not need
+# it uses the Containerfile's 'empty' stage.
+ifneq ($(ARCH_TAG_SUFFIX),)
+ifeq ($(strip $(filter-out 0 00,$(CYAN))),)
+    CYAN_DEPS_IMAGE ?= empty
+endif
+endif
+CYAN_DEPS_IMAGE ?= quay.io/immutablue/immutablue:$(VERSION)-cyan-deps$(ARCH_TAG_SUFFIX)
 CYAN_KERNEL_VERSION ?=
 CYAN_KERNEL_PACKAGE := kernel
 CYAN_LTS_VERSION :=

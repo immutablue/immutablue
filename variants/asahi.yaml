@@ -1,3 +1,7 @@
 # asahi: Fedora Asahi Remix base images for Apple Silicon.
 requires:
   pkg_key: rpm
+# The Asahi kernel is what boots these machines: kernel-longterm (LTS) replaces it
+# with one without their drivers, and the ZFS stage builds for 'kernel' or
+# 'kernel-longterm', not for the 16k-page kernel this base ships.
+conflicts: [lts, zfs, trueblue]

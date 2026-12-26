@@ -61,7 +61,15 @@ fi
 # system.
 # -----------------------------------
 kernel_pkg="kernel"
-if [[ "$DO_INSTALL_LTS" == "true" ]]; then kernel_pkg="kernel-longterm"; fi
+if [[ "$DO_INSTALL_LTS" == "true" ]]
+then
+    kernel_pkg="kernel-longterm"
+elif rpm --quiet -q kernel-16k
+then
+    # Fedora Asahi Remix boots the 16k-page build, packaged as kernel-16k-*;
+    # there is no package named plain 'kernel' to lock.
+    kernel_pkg="kernel-16k"
+fi
 
 # versionlock refuses a package it cannot find, and a variant could still legitimately lack a kernel
 # (a container-only image), so an absent kernel is reported rather than fatal.

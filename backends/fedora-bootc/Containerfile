@@ -9,14 +9,21 @@ ARG BASE_IMAGE_TAG=45
 ARG FEDORA_VERSION=45
 ARG DEPS_IMAGE
 ARG CYAN_DEPS_IMAGE=quay.io/immutablue/immutablue:${FEDORA_VERSION}-cyan-deps
+# Off x86_64 the Makefile passes the architecture's own cmacs (45-aarch64).
+ARG CMACS_IMAGE=quay.io/zachpodbielniak/cmacs:${FEDORA_VERSION}
 
 FROM scratch as ctx
 COPY / /
 
+# Stand-in for a source image this build does not use and that may not exist
+# for its architecture: CYAN_DEPS_IMAGE=empty, CMACS_IMAGE=empty.
+FROM scratch AS empty
+COPY LICENSE /rpms/LICENSE
+
 FROM quay.io/zachpodbielniak/nautilusopenwithcode:${FEDORA_VERSION} AS nautilusopenwithcode
 FROM ${DEPS_IMAGE} as build-deps
 FROM ${CYAN_DEPS_IMAGE} AS cyan-deps
-FROM quay.io/zachpodbielniak/cmacs:${FEDORA_VERSION} AS cmacs-build
+FROM ${CMACS_IMAGE} AS cmacs-build
 FROM quay.io/immutablue/linuxbrew:latest AS linuxbrew
 FROM docker.io/mikefarah/yq AS yq
 

@@ -181,6 +181,9 @@ nvidia-smi
 
 ## Asahi
 
+Tags `45-asahi`, `45-nucleus-asahi`: aarch64, on Fedora Asahi's `kernel-16k`,
+built by hand and not by CI. There is no LTS or ZFS Asahi image.
+
 `asahi_enable_notch_render` / `asahi_disable_notch_render` render into, or avoid,
 the display notch.
 

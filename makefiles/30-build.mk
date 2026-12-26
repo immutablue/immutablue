@@ -129,7 +129,7 @@ push-cyan-deps:
 ifndef BACKEND_VM
 build: backend_check pre_test deps_manifest $(IMAGE_IGNOREFILE)
 ifeq ($(DISTROLESS),1)
-	deps_image="$$(if [ "$(BACKEND_INHOUSE_DEPS)" = true ]; then bash scripts/resolve-deps-image.sh $(BACKEND_DEPS_RESOLVE_FLAGS) "$(DEPS_IMAGE)"; else echo no-deps; fi)" && sudo podman \
+	$(if $(CMACS_RESOLVE),$(CMACS_RESOLVE) )deps_image="$$(if [ "$(BACKEND_INHOUSE_DEPS)" = true ]; then bash scripts/resolve-deps-image.sh $(BACKEND_DEPS_RESOLVE_FLAGS) "$(DEPS_IMAGE)"; else echo no-deps; fi)" && sudo podman \
 		build \
 		--platform $(PLATFORM) \
 		--format oci \
@@ -154,11 +154,11 @@ ifeq ($(DISTROLESS),1)
 		--build-arg=DO_INSTALL_AKMODS=$(DO_INSTALL_AKMODS) \
 		--build-arg=IMMUTABLUE_BUILD_OPTIONS=$(BUILD_OPTIONS) \
 		--build-arg=SKIP=$(SKIP) \
-		$(if $(CMACS_IMAGE),--build-arg=CMACS_IMAGE=$(CMACS_IMAGE)) \
+		$(if $(CMACS_IMAGE),--build-arg=CMACS_IMAGE=$(if $(CMACS_RESOLVE),"$$cmacs_image",$(CMACS_IMAGE))) \
 		.
 	sudo podman tag $(IMAGE):$(TAG) $(IMAGE):$(DATE_TAG)
 else
-	deps_image="$$(if [ "$(BACKEND_INHOUSE_DEPS)" = true ]; then bash scripts/resolve-deps-image.sh $(BACKEND_DEPS_RESOLVE_FLAGS) "$(DEPS_IMAGE)"; else echo no-deps; fi)" && buildah \
+	$(if $(CMACS_RESOLVE),$(CMACS_RESOLVE) )deps_image="$$(if [ "$(BACKEND_INHOUSE_DEPS)" = true ]; then bash scripts/resolve-deps-image.sh $(BACKEND_DEPS_RESOLVE_FLAGS) "$(DEPS_IMAGE)"; else echo no-deps; fi)" && buildah \
 		build \
 		--platform $(PLATFORM) \
 		--ignorefile ./$(IMAGE_IGNOREFILE) \
@@ -181,16 +181,16 @@ else
 		--build-arg=DO_INSTALL_AKMODS=$(DO_INSTALL_AKMODS) \
 		--build-arg=IMMUTABLUE_BUILD_OPTIONS=$(BUILD_OPTIONS) \
 		--build-arg=SKIP=$(SKIP) \
-		$(if $(CMACS_IMAGE),--build-arg=CMACS_IMAGE=$(CMACS_IMAGE)) \
+		$(if $(CMACS_IMAGE),--build-arg=CMACS_IMAGE=$(if $(CMACS_RESOLVE),"$$cmacs_image",$(CMACS_IMAGE))) \
 		.
 endif
 
-# Publish latest only after the selected engine successfully builds this image.
+# Publish latest (latest-aarch64 off x86_64) only after the selected engine successfully builds this image.
 ifeq ($(SET_AS_LATEST),1)
 ifeq ($(DISTROLESS),1)
-	sudo podman tag $(IMAGE):$(TAG) $(IMAGE):latest
+	sudo podman tag $(IMAGE):$(TAG) $(IMAGE):$(LATEST_TAG)
 else
-	buildah tag $(IMAGE):$(TAG) $(IMAGE):latest
+	buildah tag $(IMAGE):$(TAG) $(IMAGE):$(LATEST_TAG)
 endif
 endif
 
@@ -199,7 +199,7 @@ endif
 # ------------------------------------------------------------------------------
 push:
 ifeq ($(SET_AS_LATEST), 1)
-	buildah push $(IMAGE):latest
+	buildah push $(IMAGE):$(LATEST_TAG)
 endif
 	buildah push $(IMAGE):$(TAG)
 	buildah push $(IMAGE):$(DATE_TAG)
@@ -216,18 +216,6 @@ flatpak_refs/flatpaks: packages.yaml
 	bash -c 'source ./scripts/packages.sh && flatpak_make_refs'
 
 # ------------------------------------------------------------------------------
-# Manifest Management
-# ------------------------------------------------------------------------------
-manifest:
-	buildah manifest create $(IMAGE):$(TAG)
-	buildah manifest add $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)-amd64
-	buildah manifest add $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)-arm64
-	buildah manifest push --all $(IMAGE):$(TAG) docker://$(IMAGE):$(TAG)
-
-manifest_rm:
-	-buildah manifest rm $(IMAGE):$(TAG) 2>/dev/null || true
-
-# ------------------------------------------------------------------------------
 # Cleanup (safe for shared storage -- only removes images this job built)
 # ------------------------------------------------------------------------------
 clean-deps:
@@ -238,6 +226,6 @@ clean-cyan-deps:
 
 clean-build:
 ifeq ($(SET_AS_LATEST), 1)
-	-buildah rmi --force $(IMAGE):latest 2>/dev/null || true
+	-buildah rmi --force $(IMAGE):$(LATEST_TAG) 2>/dev/null || true
 endif
 	-buildah rmi --force $(IMAGE):$(TAG) $(IMAGE):$(DATE_TAG) 2>/dev/null || true

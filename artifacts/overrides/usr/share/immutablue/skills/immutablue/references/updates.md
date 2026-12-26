@@ -125,6 +125,11 @@ picker lists every tag: check `cat /usr/immutablue/backend` and pick a tag of
 the same family (`arch*` on arch-bootc, a release number on fedora-bootc),
 never a `-deps` or `-rpms` one.
 
+**Stay on your architecture.** `-aarch64` and `-asahi` tags are aarch64; a tag
+that names no architecture is x86_64. The picker offers only this machine's and
+refuses a typed one without `--force`
+(`immutablue-rebase-tags arch <tag>`, `current-arch`).
+
 NVIDIA and rebasing (details in [`hardware.md`](hardware.md)):
 
 - **Onto 44+ `-cyan`:** nothing to run first. The first boot detects the GPU

@@ -193,7 +193,7 @@ then
     flatpak --system -y update || error_info "flatpak --system update" $?
 fi
 
-# Check for brew since it is not on non-x86_64 systems
+# Check for brew since not every system has it set up
 type brew &>/dev/null
 if [[ $? -eq 0 ]] && [[ "$(immutablue-settings .immutablue.run_brew_update)" == "true" ]]
 then
