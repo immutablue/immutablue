@@ -60,7 +60,7 @@ cp -a "$root/makefiles" "$fixture/"
 clean_env=(env -i PATH="$PATH" HOME="$HOME" TRACE="$TRACE")
 : > "$TRACE"
 "${clean_env[@]}" make --no-print-directory -s -C "$fixture" test \
-	IMAGE=example/image VERSION=44 KUBERBLUE=0 SKIP_TEST=0 > /dev/null
+	PLATFORM=linux/amd64 IMAGE=example/image VERSION=44 KUBERBLUE=0 SKIP_TEST=0 > /dev/null
 cp "$TRACE" "$fixture/make-trace"
 : > "$TRACE"
 "${clean_env[@]}" KUBERBLUE=0 bash "$fixture/tests/run_tests.sh" example/image:44 > /dev/null

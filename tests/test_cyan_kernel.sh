@@ -33,7 +33,7 @@ cd "$root"
 check_make() {
     local expected=$1 actual
     shift
-    actual=$(env -i PATH="$PATH" make --no-print-directory -s -f - "$@" review-vars <<'MAKE'
+    actual=$(env -i PATH="$PATH" make --no-print-directory -s -f - PLATFORM=linux/amd64 "$@" review-vars <<'MAKE'
 include makefiles/00-variables.mk
 include makefiles/10-variants-data.mk
 include makefiles/20-variants-logic.mk
