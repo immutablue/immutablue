@@ -47,7 +47,7 @@ Combine flags to build specific variants:
 | `KINOITE=1` | KDE Plasma desktop | `43-kinoite` |
 | `SERICEA=1` | Sway compositor | `43-sericea` |
 | `CYAN=1` | NVIDIA GPU support | `43-cyan` |
-| `ASAHI=1` | Apple Silicon (M1/M2/M3) | `43-asahi` |
+| `ASAHI=1` | Apple Silicon (M1/M2/M3), always aarch64 | `45-asahi` |
 | `KUBERBLUE=1` | Kubernetes support | `43-kuberblue` |
 | `TRUEBLUE=1` | ZFS + LTS kernel | `43-trueblue` |
 | `LTS=1` | LTS kernel (6.12) | `43-lts` |
@@ -71,11 +71,35 @@ make ARCHLINUX=1 build        # same as BACKEND=arch-bootc (FREEBSD=1 -> freebsd
 make BACKEND=gnomeos build    # GNOME OS backend (same as DISTROLESS=1)
 make backend_check            # Is this BACKEND + variant combination possible?
 make VERSION=42 build         # Build for Fedora 42
-make PLATFORM=linux/arm64 build  # Build for ARM64
+make PLATFORM=linux/arm64 build  # Build for ARM64 -> :45-aarch64
 make SET_AS_LATEST=1 build    # Also tag as :latest
 make push                     # Push to registry
-make manifest                 # Create multi-arch manifest
 ```
+
+### Architectures and tags
+
+`PLATFORM` defaults to this machine's architecture (`linux/arm64` with
+`ASAHI=1`; `linux/amd64` on `arch-bootc`, `freebsd/amd64` on `freebsd-be`).
+`makefiles/00-variables.mk` derives `IMAGE_ARCH` and `ARCH_TAG_SUFFIX` from it.
+
+**A tag without an architecture is x86_64.** Every other architecture is
+named, last in the tag and before the date, so it never overwrites the x86_64
+image: `45-aarch64`, `45-nucleus-aarch64-20261226`, `45-deps-aarch64`,
+`45-cyan-deps-lts-aarch64`, `latest-aarch64`. The one exception is `ASAHI=1`,
+which exists for aarch64 only and stays `45-asahi`; its deps image is the
+shared `45-deps-aarch64`. `immutablue-rebase-tags arch <tag>` implements the
+same rule on the installed system.
+
+An aarch64 desktop build needs `quay.io/zachpodbielniak/cmacs:<ver>-aarch64`
+(cmacs's `./build-container <ver>` on an ARM machine) and stops before building
+when it is missing; `NUCLEUS=1` does not. buildah accepts a single-architecture
+image of the wrong architecture, so never point an aarch64 build at a plain
+`:45` input. Without `CYAN=1` an aarch64 build does not pull cyan-deps.
+`ASAHI=1` cannot be combined with `LTS`, `ZFS` or `TRUEBLUE`
+(`conflicts:` in `variants/asahi.yaml`): it boots Fedora Asahi's `kernel-16k`.
+
+First Asahi build, on the Mac: `make ASAHI=1 build-deps push-deps`, then
+`make ASAHI=1 build test push`.
 
 ### VM Testing
 
@@ -301,7 +325,7 @@ Scripts run in alphanumeric order during container build, merged by name with th
 | `arch-bootc` | archlinux:latest + bootc v1.17.1 (no SELinux) | pacman | systemd | bootc/ostree | new; boots in QEMU; ships the in-house C projects (local deps image until `:arch-deps` is published) and cmacs (`cmacs:arch`); `LTS`/`ZFS`/`TRUEBLUE` via `stages/32-kernel-zfs.sh` (linux-lts, ArchZFS repo with its vendored key in `keys/archzfs.asc`); `KUBERBLUE` via `stages/33-kuberblue-k8s.sh` (upstream static Kubernetes/CRI-O at the minor of `rpm_kuberblue.<CURRENT>`) |
 | `freebsd-be` | FreeBSD 15.1 pkgbase OCI | pkg | rc | ZFS boot environment (`deliver.sh`) | early; builds, passes `make test`, delivers and boots on a FreeBSD 15.1 VM (`backends/freebsd-be/builder-vm.sh`); FreeBSD build host only; in-house C projects from its own deps image (`/usr/local`, gmake + gcc via `backend.yaml` `deps_build`) and `cmacs:freebsd-15.1`, both local until published |
 
-A backend is `backend.yaml` (facts and `provides` capabilities), `backend.sh` (the build contract), `runtime.sh` (verbs for `immutablue-backend`), a `Containerfile` and `deps.Containerfile`, and optionally `backend.mk` (Make defaults), `stages/` and `overrides/`. `tests/test_backend_contract.sh` checks every backend against the contract. Variants declare what they need in `variants/<option>.yaml` (`requires:`), enforced by `make backend_check` / `scripts/check-backend.sh`.
+A backend is `backend.yaml` (facts and `provides` capabilities), `backend.sh` (the build contract), `runtime.sh` (verbs for `immutablue-backend`), a `Containerfile` and `deps.Containerfile`, and optionally `backend.mk` (Make defaults), `stages/` and `overrides/`. `tests/test_backend_contract.sh` checks every backend against the contract. Variants declare what they need in `variants/<option>.yaml` (`requires:`) and what they exclude (`conflicts:`), enforced by `make backend_check` / `scripts/check-backend.sh`.
 
 freebsd-be can also rebuild FreeBSD packages with Immutablue's patches:
 `backends/freebsd-be/ports/<category>/<port>/patch-*` are built from the

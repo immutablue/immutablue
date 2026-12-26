@@ -36,6 +36,26 @@ CONTAINERFILE := $(BACKEND_DIR)/Containerfile
 BACKEND_DEPS_FROM := $(shell yq '.deps_backend // "$(BACKEND)"' $(BACKEND_DIR)/backend.yaml 2>/dev/null)
 DEPS_CONTAINERFILE := backends/$(or $(BACKEND_DEPS_FROM),$(BACKEND))/deps.Containerfile
 
+# cmacs is published per architecture under the same naming: cmacs:45 is x86_64
+# and cmacs:45-aarch64 is not. buildah does not refuse a base of the wrong
+# architecture, so off x86_64 the image is named here and resolved before the
+# build (CMACS_RESOLVE): a missing one stops 'make build' instead of putting
+# foreign binaries in the image. NUCLEUS does not install cmacs and uses the
+# Containerfile's 'empty' stage. A CMACS_IMAGE= of your own is used as given.
+CMACS_RESOLVE :=
+ifneq ($(ARCH_TAG_SUFFIX),)
+ifneq ($(filter fedora-bootc gnomeos,$(BACKEND)),)
+ifndef CMACS_IMAGE
+ifneq ($(filter nucleus,$(subst $(BUILD_OPTION_COMMA), ,$(BUILD_OPTIONS))),)
+    CMACS_IMAGE := empty
+else
+    CMACS_IMAGE := quay.io/zachpodbielniak/cmacs:$(VERSION)$(ARCH_TAG_SUFFIX)
+    CMACS_RESOLVE := cmacs_image="$$(bash scripts/resolve-deps-image.sh "$(CMACS_IMAGE)")" &&
+endif
+endif
+endif
+endif
+
 # ------------------------------------------------------------------------------
 # backend_check: refuse a build that cannot work before podman starts.
 #

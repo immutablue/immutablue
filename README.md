@@ -28,7 +28,8 @@ Head over to the [Immutablue Quay Repository](https://quay.io/repository/immutab
 - cyan: `43-cyan` — NVIDIA support
 - trueblue: `43-trueblue` — ZFS + LTS kernel + Cockpit management
 - nix: `43-nix` — Nix package manager
-- asahi: `43-asahi` — Apple Silicon
+- asahi: `45-asahi` — Apple Silicon (aarch64)
+- aarch64: `45-aarch64`, `45-nucleus-aarch64`, … — other 64-bit ARM machines; a tag without an architecture is x86_64
 
 Fedora 44+ Cyan supports saved current/legacy NVIDIA selection. See the
 [Cyan driver guide](tests/nvidia/README.org) for setup, build requirements, and validation limits.

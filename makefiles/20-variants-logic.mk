@@ -99,7 +99,8 @@ endif
 # ASAHI - Apple Silicon (modifies base image path)
 ifeq ($(strip $(filter-out 0 00,$(ASAHI))),)
 else
-    BASE_IMAGE := quay.io/fedora-asahi-remix-atomic-desktops/$(GUI_FLAVOR)
+    # NUCLEUS leaves GUI_FLAVOR at its default; its base is base-atomic.
+    BASE_IMAGE := quay.io/fedora-asahi-remix-atomic-desktops/$(if $(strip $(filter-out 0 00,$(NUCLEUS))),base-atomic,$(GUI_FLAVOR))
     TAG := $(TAG)-asahi
     BUILD_OPTIONS := $(BUILD_OPTIONS),asahi
     VARIANT := Asahi
@@ -137,8 +138,8 @@ endif
 ifeq ($(DO_INSTALL_LTS),true)
     CYAN_KERNEL_PACKAGE := kernel-longterm
     CYAN_LTS_VERSION := $(shell yq '.immutablue.lts_version.$(VERSION)' packages.yaml | tr -d '"')
-    CYAN_DEPS_CONTAINER := $(IMAGE):$(VERSION)-cyan-deps-lts
-    CYAN_DEPS_CONTAINER_DATE := $(IMAGE):$(VERSION)-cyan-deps-lts-$(shell date +%Y%m%d)
+    CYAN_DEPS_CONTAINER := $(IMAGE):$(VERSION)-cyan-deps-lts$(ARCH_TAG_SUFFIX)
+    CYAN_DEPS_CONTAINER_DATE := $(IMAGE):$(VERSION)-cyan-deps-lts$(ARCH_TAG_SUFFIX)-$(shell date +%Y%m%d)
     ifneq ($(strip $(filter-out 0 00,$(CYAN))),)
         CYAN_DEPS_IMAGE := $(CYAN_DEPS_CONTAINER)
     endif
@@ -159,6 +160,12 @@ endif
 # ------------------------------------------------------------------------------
 # These must be computed AFTER all variant processing is complete
 # ------------------------------------------------------------------------------
+# The architecture goes last (45-nucleus-aarch64). An ASAHI image is only ever
+# aarch64 and its tag already says asahi, so it stays 45-asahi.
+ifeq ($(ASAHI_ENABLED),)
+    TAG := $(TAG)$(ARCH_TAG_SUFFIX)
+endif
+
 DATE_TAG := $(TAG)-$(shell date +%Y%m%d)
 FULL_TAG := $(IMAGE):$(TAG)
 

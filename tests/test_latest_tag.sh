@@ -24,7 +24,7 @@ do
 	for latest in 0 1
 	do
 		recipe="$(hermetic_make --no-print-directory -n -o pre_test -o deps_manifest -o .containerignore.image \
-			build IMAGE=example.invalid/review VERSION=44 DISTROLESS="$distroless" SET_AS_LATEST="$latest")"
+			build PLATFORM=linux/amd64 IMAGE=example.invalid/review VERSION=44 DISTROLESS="$distroless" SET_AS_LATEST="$latest")"
 		engine=buildah
 		tag=44
 		if [[ "$distroless" == 1 ]]; then engine='sudo podman'; tag=44-distroless; fi

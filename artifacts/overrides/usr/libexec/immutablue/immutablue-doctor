@@ -343,14 +343,6 @@ check_disk_space() {
 check_brew() {
     print_header "Homebrew"
     
-    # Homebrew is x86_64 only
-    local arch
-    arch=$(uname -m)
-    if [[ "${arch}" != "x86_64" ]]; then
-        print_info "Homebrew not available on ${arch}"
-        return
-    fi
-    
     # Check if brew is installed
     if [[ -d "/home/linuxbrew/.linuxbrew" ]]; then
         print_pass "Homebrew installed" "/home/linuxbrew/.linuxbrew"

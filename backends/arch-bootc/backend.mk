@@ -7,6 +7,11 @@ ifndef VERSION
     VERSION := arch
 endif
 
+# archlinux/archlinux is published for amd64 only, whatever this machine is.
+ifndef PLATFORM
+    PLATFORM := linux/amd64
+endif
+
 # Re-applied by makefiles/25-backend.mk after the variant logic, which would
 # otherwise point NUCLEUS and friends at Fedora base images.
 BACKEND_BASE_IMAGE := docker.io/archlinux/archlinux

@@ -9,6 +9,8 @@
 #   3. every build option is supported: variants/<option>.yaml lists
 #      'requires: {field: value | [values]}' and each field must match the
 #      backend's backend.yaml
+#   4. no two build options exclude each other: variants/<option>.yaml lists
+#      'conflicts: [options]'
 #
 # Usage: check-backend.sh <backend> <build_options_csv>
 #   check-backend.sh fedora-bootc gui,silverblue,zfs
@@ -87,6 +89,17 @@ do
             failed=1
         fi
     done < <(yq '.requires // {} | keys | .[]' < "${variant_yaml}")
+
+    # Options this one cannot be combined with
+    while read -r conflict
+    do
+        [[ -n "${conflict}" ]] || continue
+        if [[ ",${build_options}," == *",${conflict},"* ]]
+        then
+            echo "ERROR: build option '${option}' cannot be combined with '${conflict}'" >&2
+            failed=1
+        fi
+    done < <(yq '.conflicts // [] | .[]' < "${variant_yaml}")
 done
 
 if [[ ${failed} -ne 0 ]]

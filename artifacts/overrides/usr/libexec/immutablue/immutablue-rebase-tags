@@ -16,12 +16,20 @@
 #   fedora-bootc  44, 44-nucleus, 44-cyan-lts, 44-20261029, ...
 #   (none)        *-deps*, *-rpms*: build containers, never offered
 #
+# So does its architecture: 44-aarch64 and 44-nucleus-aarch64 are aarch64, as is
+# every asahi image (44-asahi, which exists for nothing else), and a tag that
+# names no architecture is x86_64.
+#
 # Usage:
 #   immutablue-rebase-tags backend <tag>      print the tag's backend, or
 #                                             'none' for a build container
+#   immutablue-rebase-tags arch <tag>         print the tag's architecture
 #   immutablue-rebase-tags filter [<backend>] read tags on stdin, print those
 #                                             of <backend> (default: this
 #                                             machine's, /usr/immutablue/backend)
+#                                             for this machine's architecture
+#   immutablue-rebase-tags current            print this machine's backend
+#   immutablue-rebase-tags current-arch       print this machine's architecture
 #
 # Examples:
 #   immutablue-rebase-tags backend arch-trueblue        # arch-bootc
@@ -64,6 +72,41 @@ tag_backend () {
 }
 
 
+# The architecture an image tag is for, as 'uname -m' names it on Linux.
+#
+# param $1: tag
+# returns: aarch64 or x86_64 on stdout
+tag_arch () {
+    if [[ $# -ne 1 ]]
+    then
+        echo 'tag_arch() requires 1 positional argument' >&2
+        echo 'tag_arch <tag>' >&2
+        exit 1
+    fi
+
+    case "${1}" in
+        *-aarch64|*-aarch64-*|*-asahi|*-asahi-*)
+            echo "aarch64" ;;
+        *)
+            echo "x86_64" ;;
+    esac
+}
+
+
+# This machine's architecture. FreeBSD's uname says amd64 and arm64.
+#
+# returns: architecture on stdout
+current_arch () {
+    local machine="${IMMUTABLUE_ARCH:-$(uname -m)}"
+
+    case "${machine}" in
+        amd64) echo "x86_64" ;;
+        arm64) echo "aarch64" ;;
+        *) echo "${machine}" ;;
+    esac
+}
+
+
 # The backend this machine runs; images from before the backend file existed
 # are all fedora-bootc.
 #
@@ -79,7 +122,7 @@ current_backend () {
 }
 
 
-# Print the tags on stdin that belong to a backend.
+# Print the tags on stdin that belong to a backend and run on this machine.
 #
 # param $1: backend name
 filter_tags () {
@@ -91,12 +134,15 @@ filter_tags () {
     fi
 
     local backend="${1}"
+    local machine_arch
     local tag
+
+    machine_arch="$(current_arch)"
 
     while IFS= read -r tag
     do
         [[ -n "${tag}" ]] || continue
-        if [[ "$(tag_backend "${tag}")" == "${backend}" ]]
+        if [[ "$(tag_backend "${tag}")" == "${backend}" ]] && [[ "$(tag_arch "${tag}")" == "${machine_arch}" ]]
         then
             echo "${tag}"
         fi
@@ -116,6 +162,17 @@ main () {
             fi
             tag_backend "${2}"
             ;;
+        arch)
+            if [[ $# -ne 2 ]]
+            then
+                echo 'usage: immutablue-rebase-tags arch <tag>' >&2
+                exit 1
+            fi
+            tag_arch "${2}"
+            ;;
+        current-arch)
+            current_arch
+            ;;
         filter)
             filter_tags "${2:-$(current_backend)}"
             ;;
@@ -126,7 +183,7 @@ main () {
             sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
             ;;
         *)
-            echo 'usage: immutablue-rebase-tags {backend <tag>|filter [<backend>]|current}' >&2
+            echo 'usage: immutablue-rebase-tags {backend <tag>|arch <tag>|filter [<backend>]|current|current-arch}' >&2
             exit 1
             ;;
     esac
