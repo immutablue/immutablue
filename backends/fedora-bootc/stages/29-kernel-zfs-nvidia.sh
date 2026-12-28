@@ -188,8 +188,18 @@ fi
 # rather than from repositories, such as RPMFusion
 if [[ "$pkg_urls" != "" ]]
 then
-    # Convert the list of URLs into a space-separated string for dnf
-    dnf5 -y install $(for pkg in $pkg_urls; do printf '%s ' "$pkg"; done)
+    # One URL per word for dnf
+    mapfile -t rpm_urls < <(printf '%s\n' ${pkg_urls})
+
+    # mirrors.rpmfusion.org redirects to a nearby mirror, which can be slow or
+    # broken; download1.rpmfusion.org is the origin server, which some networks
+    # cannot reach. Neither is reliable alone, so try the mirrors first and
+    # retry once from the origin. URLs on other hosts are left as they are.
+    if ! dnf5 -y install "${rpm_urls[@]}"
+    then
+        echo "WARNING: installing rpm_url packages failed; retrying RPM Fusion from download1.rpmfusion.org" >&2
+        dnf5 -y install "${rpm_urls[@]/#https:\/\/mirrors.rpmfusion.org\//https://download1.rpmfusion.org/}"
+    fi
 fi
 
 # Install NVIDIA Drivers if this is a cyan variant
