@@ -488,6 +488,13 @@ immutablue:
     - {name: libgccjit-devel, pacman: libgccjit, freebsd: null}
     - libotf  # runtime dep for cmacs OpenType font handling
     - {name: libtree-sitter-devel, pacman: tree-sitter, freebsd: tree-sitter}
+    # cmacs --with-cmacs-sherpa (live transcription, wake words, speaker
+    # labels) and --with-cmacs-handtrack: without libonnxruntime.pc a cmacs
+    # built on the installed system drops sherpa, and hand tracking has no
+    # inference, with only a NOTICE from configure. Arch's onnxruntime-cpu
+    # and FreeBSD's onnxruntime ship the headers and the .pc file in the
+    # library package. The library itself is in pkg.all.
+    - {name: onnxruntime-devel, pacman: onnxruntime-cpu, freebsd: onnxruntime}
     - {name: pam-devel, pacman: pam, freebsd: null}
     # GStreamer codec stack for cmacs-video.  plugins-bad provides
     # rtspsrc (RTSP + RTSPS); plugins-ugly-free + the ffmpeg-free →
