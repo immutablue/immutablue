@@ -420,6 +420,7 @@ immutablue:
     - {name: libinput-devel, pacman: libinput, freebsd: libinput}
     # GTK4 spellcheck for GtkTextView/GtkSourceView (libspelling-1.pc)
     - {name: libspelling-devel, pacman: libspelling, freebsd: libspelling}
+    - {name: enchant2-devel, pacman: enchant, freebsd: enchant2}
     - {name: libX11-devel, pacman: libx11, freebsd: libX11}
     - {name: libXft-devel, pacman: libxft, freebsd: libXft}
     - {name: libxcb-devel, pacman: libxcb, freebsd: libxcb}
