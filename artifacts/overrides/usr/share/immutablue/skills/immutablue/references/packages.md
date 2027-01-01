@@ -108,7 +108,11 @@ The cmacs image (desktop variants only; `nucleus` has no cmacs) also installs
 `lql` and `lql-language-server` (the libre query language: queries over files,
 logs, configuration and SQL databases — `lql --help`), and `tallow`,
 `tallowc`, `tallow-lsp`, `tallow-dap`, `tallow-suet`, `tallow-watch` with
-`libtallow-*`. They are not in `packages.yaml`; they change when the cmacs
+`libtallow-*`, and libregnum, the game engine: `lrgldr` (runs a game module),
+`lrgeditor` and `lrgeditorctl` (the level editor and its command line),
+`lrgpack`, `lrgmaterial`, `lrghrtf`, `lrgrelay`, `liblibregnum.so.0` and
+`/usr/share/libregnum`. Its scripts there are crispy and Lua, not Python or
+JavaScript. They are not in `packages.yaml`; they change when the cmacs
 image does ([`cmacs.md`](cmacs.md#other-subsystems-worth-knowing)).
 
 ## Updating what is installed

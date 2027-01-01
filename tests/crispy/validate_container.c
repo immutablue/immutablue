@@ -187,6 +187,11 @@ check_custom_binaries(void)
         "/usr/bin/gowlbar",
         "/usr/bin/emacs",
         "/usr/bin/emacsclient",
+
+        /* libregnum, from the cmacs container */
+        "/usr/bin/lrgldr",
+        "/usr/bin/lrgeditor",
+        "/usr/bin/lrgeditorctl",
         NULL
     };
 
@@ -271,6 +276,9 @@ check_custom_libraries(void)
         /* gowl */
         "/usr/lib64/libgowl.so.0",
         "/usr/lib64/libgowl.so",
+
+        /* libregnum, from the cmacs container */
+        "/usr/lib64/liblibregnum.so.0",
         NULL
     };
 

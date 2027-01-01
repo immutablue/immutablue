@@ -267,17 +267,14 @@ build_gst () {
 	mkdir -p "${stage_dir}"
 	cd "${src_dir}"
 
-	# Build the vendored graylib + raylib static archives first (LRG backend).
-	# graylib.h pulls in graylib's GENERATED grl-version.h, which only exists
-	# once graylib is built, so it must be generated before the LRG sources
-	# compile. Doing it explicitly here is also safe against parallel make
-	# (-j) injected by the Forgejo runners.
-	make DEBUG=1 -C deps/libregnum/deps/graylib lib ${DEPS_GRAYLIB_CFLAGS:+CUSTOM_CFLAGS="${DEPS_GRAYLIB_CFLAGS}"}
-
+	# LRG_BACKEND=0: no libregnum here. gst's --lrg backend builds against a
+	# libregnum checkout that this repository does not carry; the image gets
+	# libregnum (lrgldr, lrgeditor, liblibregnum.so) from the cmacs container.
+	#
 	# Generate version headers before the main build. Forgejo runners may
 	# inject MAKEFLAGS with -j, causing parallel make to start compilation
 	# before the generated headers exist.
-	make DEBUG=1 LRG_BACKEND=1 src/gst-version.h deps/crispy/src/crispy-version.h
+	make DEBUG=1 LRG_BACKEND=0 src/gst-version.h deps/crispy/src/crispy-version.h
 
 	# gst's config.mk picks lib64 whenever /usr/lib64 exists, which on Arch is
 	# a symlink to lib; the module directory is compiled in, so LIBDIR is
@@ -285,8 +282,8 @@ build_gst () {
 	local libdir
 	libdir="$(immutablue_libdir)"
 
-	make DEBUG=1 LRG_BACKEND=1 MCP=1 WEBVIEW=1 all PREFIX="${DEPS_PREFIX}" LIBDIR="${DEPS_PREFIX}/${libdir}" BUILD_MODULES=1 BUILD_WAYLAND=1 BUILD_GIR=0
-	make DEBUG=1 LRG_BACKEND=1 MCP=1 WEBVIEW=1 install PREFIX="${DEPS_PREFIX}" LIBDIR="${DEPS_PREFIX}/${libdir}" DESTDIR="${stage_dir}" BUILD_MODULES=1 BUILD_WAYLAND=1 BUILD_GIR=0
+	make DEBUG=1 LRG_BACKEND=0 MCP=1 WEBVIEW=1 all PREFIX="${DEPS_PREFIX}" LIBDIR="${DEPS_PREFIX}/${libdir}" BUILD_MODULES=1 BUILD_WAYLAND=1 BUILD_GIR=0
+	make DEBUG=1 LRG_BACKEND=0 MCP=1 WEBVIEW=1 install PREFIX="${DEPS_PREFIX}" LIBDIR="${DEPS_PREFIX}/${libdir}" DESTDIR="${stage_dir}" BUILD_MODULES=1 BUILD_WAYLAND=1 BUILD_GIR=0
 }
 
 # gsurf -- GObject Surf (WebKit2GTK web browser)
@@ -308,21 +305,15 @@ build_gsurf () {
 	mkdir -p "${stage_dir}"
 	cd "${src_dir}"
 
-	# Build the vendored graylib + raylib static archives first (LRG backend).
-	# gsurf's LRG sources #include <graylib.h>, which pulls in graylib's
-	# GENERATED grl-version.h, so it must exist before they compile. Only
-	# graylib is needed -- gsurf links the graylib/raylib archives, not
-	# liblibregnum.a -- so this stays self-contained (no libregnum deps) and
-	# is also safe against parallel make (-j) injected by the Forgejo runners.
-	make DEBUG=1 -C deps/libregnum/deps/graylib lib ${DEPS_GRAYLIB_CFLAGS:+CUSTOM_CFLAGS="${DEPS_GRAYLIB_CFLAGS}"}
-
+	# LRG_BACKEND=0, as for gst: no gsurf --lrg, and no libregnum in this build.
+	#
 	# Generate version headers before the main build. Forgejo runners may
 	# inject MAKEFLAGS with -j, causing parallel make to start compilation
 	# before the generated headers exist.
-	make DEBUG=1 LRG_BACKEND=1 src/gsurf-version.h deps/crispy/src/crispy-version.h
+	make DEBUG=1 LRG_BACKEND=0 src/gsurf-version.h deps/crispy/src/crispy-version.h
 
-	make DEBUG=1 LRG_BACKEND=1 MCP=1 all PREFIX="${DEPS_PREFIX}" BUILD_MODULES=1 BUILD_GIR=0
-	make DEBUG=1 LRG_BACKEND=1 MCP=1 install PREFIX="${DEPS_PREFIX}" DESTDIR="${stage_dir}" BUILD_MODULES=1 BUILD_GIR=0
+	make DEBUG=1 LRG_BACKEND=0 MCP=1 all PREFIX="${DEPS_PREFIX}" BUILD_MODULES=1 BUILD_GIR=0
+	make DEBUG=1 LRG_BACKEND=0 MCP=1 install PREFIX="${DEPS_PREFIX}" DESTDIR="${stage_dir}" BUILD_MODULES=1 BUILD_GIR=0
 }
 
 # gowl -- GObject Wayland Compositor
@@ -589,7 +580,7 @@ immutablue_libdir () {
 # (PREFIX=/usr, make, the projects' default compiler, ldconfig). FreeBSD
 # builds under /usr/local with gmake and gcc.
 #
-# Sets DEPS_PREFIX, DEPS_MAKE, DEPS_GRAYLIB_CFLAGS and DEPS_SKIP (build names
+# Sets DEPS_PREFIX, DEPS_MAKE and DEPS_SKIP (build names
 # to leave out), and exports CC and PKG_CONFIG_PATH when the backend asks.
 deps_build_env () {
 	local cc
@@ -599,7 +590,6 @@ deps_build_env () {
 	DEPS_PREFIX="${DEPS_PREFIX:-/usr}"
 	DEPS_MAKE="$(backend_get deps_build.make)"
 	DEPS_MAKE="${DEPS_MAKE:-make}"
-	DEPS_GRAYLIB_CFLAGS="$(backend_get deps_build.graylib_cflags)"
 	mapfile -t DEPS_SKIP < <(backend_get 'deps_build.skip // [] | .[]')
 
 	cc="$(backend_get deps_build.cc)"

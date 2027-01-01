@@ -29,7 +29,6 @@ gsurf --list-modules                                         # alphabetical
 gsurf --no-modules / --no-c-config / --no-yaml-config        # isolate a problem
 gsurf -c PATH          / --c-config PATH                     # a specific YAML / C config
 gsurf -f URI                                                 # fullscreen
-gsurf --lrg URI        / --lrg=3d[:ARRANGEMENT][:ENV] URI    # libregnum/raylib window; 3D tab space
 gsurf --container ID URI                                     # startup page in this container
 gsurf ./page.html  ~/notes/index.html  file:///tmp/a.html    # local files
 ```
@@ -329,8 +328,11 @@ into the launcher; reinstalling without it unpins); a host rule works too.
 
 ## The 3D tab space (`--lrg=3d`)
 
-The image's gsurf is built with the libregnum backend, so `gsurf --lrg=3d`
-shows every tab as a live panel in a 3D scene:
+**Not in this image.** Its gsurf is built with `LRG_BACKEND=0` (images built
+before 2027-01 had it) and exits with `--lrg requested but this build has no
+libregnum backend`. cmacs's own 3D frame (`emacs --lrg=3d`, [`cmacs.md`](cmacs.md))
+still shows gsurf pages. In a gsurf of your own, built with `LRG_BACKEND=1`
+against a libregnum checkout, `gsurf --lrg=3d` shows every tab as a live panel:
 `--lrg=3d[:ARRANGEMENT][:ENVIRONMENT]` (`carousel`, `grid`, `stack`, `free`;
 `studio`, `sky`, `workshop`, `cockpit`, `void`); `gsurf --help` lists them and
 the controls. Double-click a panel or `gf` reads that tab full-frame;
@@ -447,8 +449,7 @@ itself before GIO starts — unless `GIO_USE_VFS` is already set or
 `GSURF_GVFS=1` — because GIO's GVfs client module overwrites GTK's type data in
 any process showing a `WebKitWebView` there (blank window, streams of GTK
 criticals, a crash with the AT-SPI bridge loaded). gsurf needs no GVfs mounts
-and accessibility keeps working, so leave it. The vendored raylib needs `-fPIC`
-on FreeBSD (gsurf issue #1 on git.podbielniak.com); the image build handles it.
+and accessibility keeps working, so leave it.
 
 ## Embedded in cmacs
 
@@ -532,7 +533,7 @@ env | grep -E '^GSURF_'     # GSURF_CONFIG_C or GSURF_MODULE_PATH redirecting th
 | A module does nothing | it is not `enabled: true` in the effective config, or the key set is one no code reads | `gsurfctl modules` on the running browser; `--generate-yaml-config` shows the defaults; enable it inside the full `modules:` block |
 | After adding one module's settings, the address bar, tabs, vim keys and search all vanished | the file's `modules:` block replaced the built-in one, so every unlisted module is off | regenerate with `--generate-yaml-config` and put the change inside that full block |
 | `gsurfctl` exits 3 (no instance) | the browser is cmacs's embedded one (no socket), `control.enabled: false`, or another user / `XDG_RUNTIME_DIR` | `gsurfctl list`; standalone gsurf only; check `control:` |
-| `gsurfctl 3d…` fails with `this window is not a 3D scene` | the browser was not started with `--lrg=3d` | start it as `gsurf --lrg=3d URL` |
+| `gsurfctl 3d…` fails with `this window is not a 3D scene` | the browser was not started with `--lrg=3d`, which this image's gsurf does not have | see *The 3D tab space* |
 | `page.frames`, or a `frame` argument, fails with -32002 | the `frames` module is off (or the user's `modules:` block omits it), or it is cmacs's embedded copy | add `frames: {enabled: true}` to the block and restart |
 | `Ctrl+l` no longer opens the address bar | `wmux` binds `Ctrl+h/j/k/l` to pane movement | use `o`, or unbind `C-l` in `modules.wmux.root_bindings` |
 | Every launch, or every PWA start, is logged out of its sites | `containers` with `new_tab: temporary` puts unmatched sites in a throw-away container | add a `hosts:` rule, `new_tab: default`, or `--pwa-container ID` |

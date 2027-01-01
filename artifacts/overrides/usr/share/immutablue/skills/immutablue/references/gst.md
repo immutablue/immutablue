@@ -171,15 +171,14 @@ the quick way to try one before installing it.
 
 ## Backends
 
-`gst --wayland` / `--x11` force a backend; `--lrg=2d` renders through
-libregnum/raylib. `--mcp-socket=NAME` names the MCP socket when several
+`gst --wayland` / `--x11` force a backend. This image's gst has no `--lrg`
+(libregnum) backend: it is built with `LRG_BACKEND=0`, and someone who wants it
+builds gst with `LRG_BACKEND=1` against a libregnum checkout. Images built
+before 2027-01 had it. `--mcp-socket=NAME` names the MCP socket when several
 terminals run the `mcp` module.
 
 On freebsd-be gst is built from the same source with `/usr/local` as its
-prefix, and links `forkpty()` from `libutil`. Its vendored raylib must be built
-with `-fPIC` there (the backend passes `graylib_cflags: "-O2 -fPIC"`; tracked
-upstream as gst issue #1 on git.podbielniak.com) — a build concern, nothing to
-do on a running machine.
+prefix, and links `forkpty()` from `libutil`.
 
 ## Troubleshooting
 
@@ -200,8 +199,7 @@ output is lost, so reproduce from another terminal: `gst 2>&1 | tee /tmp/gst.log
 | Mouse selection or tmux mouse mode misbehaves | | `GST_MOUSE_DEBUG=1 gst` logs every mouse event, its pixel-to-cell mapping, and whether it went to the application or to local selection |
 | Images do not render | `kittygfx` / `sixel` are off | enable them under `modules:` |
 | A personal module does not load | wrong directory, or no `gst_module_register` export | `GST_MODULE_PATH=$PWD gst` from the build directory; `nm -D mine.so \| grep gst_module_register` |
-| Oddities under `--lrg` | expected limits of that backend | `PRIMARY` is the clipboard, `--windid` embedding is unsupported, `3d`/`3dvr` are rejected, keyboard shortcuts assume a US physical layout, and it repaints at ~60 fps |
-| `transparency` has no effect under `--lrg` | gst older than `9e8202b` used GLFW window opacity, which gowl ignores | newer gst fades the framebuffer itself; needs a compositing display server |
+| `gst --lrg` is an unknown option | the image builds gst without the libregnum backend | use the Wayland or X11 backend, or a gst of your own with `LRG_BACKEND=1` |
 | It picked the wrong display backend | | force it with `--wayland` or `--x11` |
 | On freebsd-be under X11, gst exits at startup with `BadRequest (major opcode 0)` (sometimes `BadRegion` on XFIXES) | gst through `fede3c2` closed its font-metrics X display before opening the window's; FreeBSD's allocator reused the address and Xft/Xrender state went stale. Fixed in `118d542` | compare the gst commit in `dep_info.json` and update the image; meanwhile run it under Wayland (`--wayland`) |
 

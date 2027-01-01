@@ -117,17 +117,9 @@ immutablue:
     - {name: cairo-devel, pacman: cairo, freebsd: cairo}
     - {name: libdecor-devel, pacman: libdecor, freebsd: libdecor}
 
-    # gst: libregnum (LRG) backend (built with LRG_BACKEND=1).
-    # graylib + raylib are vendored and compiled from source; raylib's GLFW
-    # desktop backend needs the Mesa GL headers and the X11 extension dev
-    # libs, and raylib audio (miniaudio) pulls in ALSA. libX11-devel is
-    # already listed above for the X11 backend.
+    # gowl: gl.pc. No libregnum is built here (gst and gsurf have
+    # LRG_BACKEND=0), so raylib's X11 extension and ALSA headers are not needed.
     - {name: mesa-libGL-devel, pacman: [mesa, libglvnd], freebsd: [mesa-libs, libglvnd]}
-    - {name: libXrandr-devel, pacman: libxrandr, freebsd: libXrandr}
-    - {name: libXinerama-devel, pacman: libxinerama, freebsd: libXinerama}
-    - {name: libXcursor-devel, pacman: libxcursor, freebsd: libXcursor}
-    - {name: libXi-devel, pacman: libxi, freebsd: libXi}
-    - {name: alsa-lib-devel, pacman: alsa-lib, freebsd: alsa-lib}
 
     # gsurf: WebKit2GTK 4.1 / GTK3 browser backend (javascriptcoregtk-4.1.pc
     # ships in webkit2gtk4.1-devel; libpng is used by the MCP screenshot tool;
@@ -425,8 +417,8 @@ immutablue:
     - {name: libXft-devel, pacman: libxft, freebsd: libXft}
     - {name: libxcb-devel, pacman: libxcb, freebsd: libxcb}
     - {name: libxkbcommon-devel, pacman: libxkbcommon, freebsd: libxkbcommon}
-    # gst libregnum (LRG) backend: OpenGL + X11 extension + ALSA libs that
-    # raylib/GLFW links (graylib/raylib are statically built into gst).
+    # libregnum, from the cmacs container (lrgldr, lrgeditor, emacs --lrg):
+    # OpenGL, X11 extension and ALSA libraries that raylib/GLFW opens.
     - {name: mesa-libGL-devel, pacman: [mesa, libglvnd], freebsd: [mesa-libs, libglvnd]}
     - {name: libXcursor-devel, pacman: libxcursor, freebsd: libXcursor}
     - {name: libXi-devel, pacman: libxi, freebsd: libXi}
@@ -454,8 +446,8 @@ immutablue:
     # only one of them leaves one of the two sessions unable to type.
     - wtype
     - {name: xcb-util-wm-devel, pacman: xcb-util-wm, freebsd: xcb-util-wm}
-    # gowl runs a rootless XWayland server so X11 apps (e.g. raylib/GLFW
-    # `gst --lrg=2d') get a DISPLAY inside the session.  libxcb-devel +
+    # gowl runs a rootless XWayland server so X11 apps (e.g. a raylib/GLFW
+    # game) get a DISPLAY inside the session.  libxcb-devel +
     # xcb-util-wm-devel above are the matching XWayland build deps; this is
     # the runtime server the compositor spawns.
     - {name: xorg-x11-server-Xwayland, pacman: xorg-xwayland, freebsd: xwayland}

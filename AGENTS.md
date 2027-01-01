@@ -245,6 +245,12 @@ Consequences worth knowing:
   are fixed by rebuilding and pushing the cmacs image, **not** by an
   `artifacts/overrides/` entry, and an override there would be overwritten
   anyway.
+- **libregnum comes from the cmacs container and nowhere else.** `lrgldr`,
+  `lrgeditor`, `liblibregnum.so` and `/usr/share/libregnum` are installed by
+  cmacs's `make install`. `deps/gst` and `deps/gsurf` are built with
+  `LRG_BACKEND=0` and have no libregnum submodule; never add one here, it is
+  too large to maintain in more than one place. Without `--lrg` in them,
+  `emacs --lrg` is the libregnum frontend the image has.
 - **Standalone gowl is a different artifact from the gowl inside cmacs.** It is
   built here from the `deps/gowl` submodule (`backends/<backend>/deps.Containerfile`
   copies it to `/build/gowl`). `gowl.desktop` comes from

@@ -48,16 +48,13 @@ deps_local_fallback: true
 # everything under /usr/local, GNU make (the projects' Makefiles are GNU make
 # throughout), gcc for gnu89 C (FreeBSD's cc is clang), and pkgconf told about
 # /usr/local/lib/pkgconfig, which ports do not use but these projects install
-# into. zapper is Linux-only (ptrace). graylib_cflags: the raylib vendored in
-# gst/gsurf's libregnum pin is linked into shared objects, and FreeBSD's gcc
-# does not default to PIE the way Fedora's does.
+# into. zapper is Linux-only (ptrace).
 deps_build:
   prefix: /usr/local
   make: gmake
   cc: gcc
   skip:
     - zapper
-  graylib_cflags: "-O2 -fPIC"
 
 provides:
   - inhouse_deps     # built by backends/freebsd-be/deps.Containerfile

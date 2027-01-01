@@ -344,7 +344,8 @@ with the detail.
 | "Split the browser into panes / tree-style tabs" | `modules: wmux:` / `tabs: sidebar: true`, inside the full `modules:` block — [`references/gsurf.md`](references/gsurf.md) |
 | "Keep a site logged in / separate cookie jars per site" | `modules: containers:` with `hosts:` rules; `--pwa-container` — [`references/gsurf.md`](references/gsurf.md) |
 | "Harden the browser / dark mode for every site" | `modules: hardening:` / `dark_mode:` — [`references/gsurf.md`](references/gsurf.md) |
-| "Show my tabs in 3D" | `gsurf --lrg=3d[:grid:sky]` — [`references/gsurf.md`](references/gsurf.md) |
+| "Show my tabs in 3D" | not in this image's gsurf; `emacs --lrg=3d` — [`references/gsurf.md`](references/gsurf.md) |
+| "Run a libregnum game / open the level editor" | `lrgldr GAME.so`, `lrgeditor` (from cmacs) — [`references/packages.md`](references/packages.md) |
 | "Browse gopher:// or gemini://" | `gsurf gemini://…` (standalone, and the cmacs-embedded copy since cmacs pins gsurf 0.5.12) — [`references/gsurf.md`](references/gsurf.md) |
 | "Update ai" / "`ai --update` fails" | expected on an image — update the image — [`references/packages.md`](references/packages.md) |
 | "When X happens, do Y" / "watch a container registry" | podomation — [`references/automation.md`](references/automation.md) |

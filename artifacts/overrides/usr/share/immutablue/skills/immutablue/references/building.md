@@ -179,8 +179,8 @@ in `packages.yaml` under `build_deps` (resolved per backend by
 `deps-container/00-build.sh`), and a missing one is dropped quietly rather than
 failing. How the projects are compiled is per backend: `backend.yaml`
 `deps_build` sets `prefix` (`/usr/local` on freebsd-be, `/usr` elsewhere),
-`make` (`gmake`), `cc` (`gcc`), `skip` (freebsd-be skips `zapper`, which needs
-Linux `ptrace`) and `graylib_cflags`, and an optional `backend_ldconfig` refreshes
+`make` (`gmake`), `cc` (`gcc`) and `skip` (freebsd-be skips `zapper`, which needs
+Linux `ptrace`), and an optional `backend_ldconfig` refreshes
 the linker cache. ai-glib needs `gtk4-devel` and `libadwaita-devel` or its `ai-gui` client
 and the `org.copyleft.AiGlib.Gui.desktop` launcher are not built, and (0.6.0+, voice)
 `gstreamer1-devel` and `gstreamer1-plugins-base-devel`, since a missing
@@ -191,6 +191,9 @@ are skipped with only a `Note:` line. libai-glib then links onnxruntime, so the
 runtime `onnxruntime` is in `pkg.all`. podomation
 and bacon build ai-glib statically and need the same. When a component's new
 feature is absent from the image although its pin moved, look there first.
+
+libregnum is not built here and is no submodule of anything here: gst and gsurf
+get `LRG_BACKEND=0`, and the image takes libregnum from the cmacs container.
 
 Run `git submodule update --init --recursive` after cloning or pulling. The
 components under `deps/` are submodules, and a stale checkout silently builds the
